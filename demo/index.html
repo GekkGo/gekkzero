@@ -675,6 +675,8 @@
       text-transform: uppercase;
       color: var(--muted);
     }
+    /* Capitals would turn µs into MS and m into M. */
+    .unit { text-transform: none; }
     tr:last-child td { border-bottom: none; }
     td.num, th.num { text-align: right; }
     .ok-txt { color: var(--ok); font-weight: 600; }
@@ -875,7 +877,7 @@
           <div class="hm-s">gzipped · zero bundler</div>
         </div>
         <div>
-          <div class="hm-k">RT Tick p99 (100 Hz)</div>
+          <div class="hm-k">RT Tick p99 <span class="unit">(100 Hz)</span></div>
           <div class="hm-v">25–32 µs</div>
           <div class="hm-s">0 allocs over 100k ticks</div>
         </div>
@@ -1139,13 +1141,13 @@
           <thead>
             <tr>
               <th>Scenario (Synthetic Dubai Trace)</th>
-              <th class="num">ATE 2D (m)</th>
-              <th class="num">Max (m)</th>
-              <th class="num">Tunnel Exit (m)</th>
-              <th class="num">Spoof TTD (s)</th>
+              <th class="num">ATE 2D <span class="unit">(m)</span></th>
+              <th class="num">Max <span class="unit">(m)</span></th>
+              <th class="num">Tunnel Exit <span class="unit">(m)</span></th>
+              <th class="num">Spoof TTD <span class="unit">(s)</span></th>
               <th class="num">FP Spoof</th>
               <th>Jam / MP</th>
-              <th class="num">Tick p99 (µs)</th>
+              <th class="num">Tick p99 <span class="unit">(µs)</span></th>
             </tr>
           </thead>
           <tbody>
@@ -1539,7 +1541,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       sim.est.push(st === 0 ? [NaN, NaN, st, NaN] : [ex, ey, st, hpl]); // no position before the first fix
       sim.sols.push(sol);
 
-      let ticks = 1;
+      let ticks = 0;
       if (t < sim.dur) {
         const baseNs = BigInt(t + 1) * 1_000_000_000n;
         for (let k = 1; k <= 100; k++) {
@@ -1549,7 +1551,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
         }
         ticks = 100;
       }
-      sol.tickUs = (performance.now() - tStart) * 1000 / ticks;
+      sol.tickUs = ticks ? (performance.now() - tStart) * 1000 / ticks : NaN; // no ticks after the last second
       sim.tSec = t + 1;
     }
 
@@ -1751,7 +1753,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {});
       wasm = instance.exports;
-      document.getElementById("wasmStatus").textContent = `WASM · ${(bytes.byteLength / 1024).toFixed(1)} KiB`;
+      document.getElementById("wasmStatus").textContent = `WASM · ${(bytes.byteLength / 1024).toFixed(1)} KiB raw`;
       $("controls").disabled = $("scrub").disabled = false;
       restart();
       new ResizeObserver(() => requestAnimationFrame(render)).observe($("mapCanvas"));
