@@ -368,6 +368,21 @@ impl Quat {
         Self::new(libm::cos(half), 0.0, 0.0, libm::sin(half))
     }
 
+    /// Unit quaternion of a rotation matrix with an angle below 180°.
+    pub fn from_mat3(r: Mat3) -> Self {
+        let m = r.0;
+        let axis_sin =
+            Vec3::new(m[2][1] - m[1][2], m[0][2] - m[2][0], m[1][0] - m[0][1]).scale(0.5);
+        let sin = axis_sin.norm();
+        let cos = 0.5 * (m[0][0] + m[1][1] + m[2][2] - 1.0);
+        let scale = if sin > 1e-12 {
+            libm::atan2(sin, cos) / sin
+        } else {
+            1.0
+        };
+        Self::exp(axis_sin.scale(scale))
+    }
+
     /// Extract ENU yaw (CCW+ from East, rad) for the vehicle forward axis `+X_V`.
     pub fn yaw_enu(self) -> f64 {
         let r = self.to_mat3().0;
@@ -534,6 +549,28 @@ impl EnuOrigin {
         )
     }
 
+    /// Rows are the east, north and up axes in ECEF.
+    fn axes(&self) -> Mat3 {
+        Mat3([
+            [-self.sin_lon, self.cos_lon, 0.0],
+            [
+                -self.sin_lat * self.cos_lon,
+                -self.sin_lat * self.sin_lon,
+                self.cos_lat,
+            ],
+            [
+                self.cos_lat * self.cos_lon,
+                self.cos_lat * self.sin_lon,
+                self.sin_lat,
+            ],
+        ])
+    }
+
+    /// Rotation that takes a vector from this frame into the axes of `other`.
+    pub fn rotation_to(&self, other: &Self) -> Mat3 {
+        other.axes().mul_mat(self.axes().transpose())
+    }
+
     pub fn enu_to_lla(&self, enu: Vec3) -> (f64, f64, f64) {
         let dx = -self.sin_lon * enu.x - self.sin_lat * self.cos_lon * enu.y
             + self.cos_lat * self.cos_lon * enu.z;
@@ -626,6 +663,25 @@ mod tests {
             assert!((lat2 - lat).abs() < 1e-9, "{lat}: {lat2}");
             assert!((alt - 1_234.5).abs() < 1e-3, "{lat}: {alt}");
         }
+    }
+
+    #[test]
+    fn enu_frames_convert_into_each_other() {
+        let a = EnuOrigin::new(25.2, 55.27, -17.2);
+        let b = EnuOrigin::new(60.0, 56.0, 300.0);
+        let rot = a.rotation_to(&b);
+        // A short vector at `b`, seen from both frames.
+        let (lat, lon, alt) = b.enu_to_lla(Vec3::new(3.0, -4.0, 5.0));
+        let seen_from_a = a.lla_to_enu(lat, lon, alt) - a.lla_to_enu(60.0, 56.0, 300.0);
+        let d = rot.mul_vec(seen_from_a) - Vec3::new(3.0, -4.0, 5.0);
+        assert!(d.norm() < 1e-6, "{d:?}");
+        let q = Quat::from_mat3(rot).to_mat3();
+        for r in 0..3 {
+            for c in 0..3 {
+                assert!((q.0[r][c] - rot.0[r][c]).abs() < 1e-12);
+            }
+        }
+        assert_eq!(Quat::from_mat3(Mat3::IDENTITY), Quat::IDENTITY);
     }
 
     #[test]

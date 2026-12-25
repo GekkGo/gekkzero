@@ -163,6 +163,11 @@ impl LayerState {
         self.vel_cusum_y.reset();
     }
 
+    /// Convert the remembered fix when the local ENU frame moves.
+    pub fn change_frame(&mut self, to_new_frame: impl Fn(Vec3) -> Vec3) {
+        self.prev_fix_enu = to_new_frame(self.prev_fix_enu);
+    }
+
     /// Decay spoof posterior slightly during clean denied/tunnel outages.
     pub fn decay_outage(&mut self, dt_s: f64) {
         let alpha = (dt_s * 0.1).clamp(0.0, 0.2);

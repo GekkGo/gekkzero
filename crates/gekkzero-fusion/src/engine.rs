@@ -24,6 +24,8 @@ use crate::reorder::ReorderQueue;
 const MAX_FUTURE_SKEW_NS: u64 = 1_000_000_000;
 /// An IMU timestamp this far behind the previous one is a clock restart, not a late sample.
 const IMU_CLOCK_RESTART_NS: u64 = 1_000_000_000;
+/// The local tangent plane follows the vehicle once it is this far from the plane's origin.
+const RECENTRE_M: f64 = 1_000.0;
 /// Assumed when a host reports an accuracy as unavailable.
 const UNKNOWN_POS_ACC_M: f32 = 50.0;
 const UNKNOWN_SPEED_ACC_MPS: f32 = 2.0;
@@ -74,8 +76,8 @@ pub struct GekkZeroEngine {
     last_imu_ns: u64,
     last_gyro: Vec3,
     last_accel: Vec3,
-    last_baro_rel_h: Option<(u64, f64, f64, f64)>, // (mono_ns, rel_h, z_ref, v_rate)
-    last_gnss_z_for_baro: Option<(u64, f64, f64)>, // (mono_ns, gnss_z, baro_rel_h_at_gnss)
+    last_baro_rel_h: Option<(u64, f64)>, // (mono_ns, rel_h)
+    last_gnss_alt_for_baro: Option<(u64, f64, f64)>, // (mono_ns, gnss_alt, baro_rel_h_at_gnss)
     last_nhc_ns: u64,
     pending_raw_ev: Option<(u64, DetectorEvidence)>,
     pending_continuity_break: bool,
@@ -108,7 +110,7 @@ impl GekkZeroEngine {
             last_gyro: Vec3::ZERO,
             last_accel: Vec3::new(0.0, 0.0, 9.7897),
             last_baro_rel_h: None,
-            last_gnss_z_for_baro: None,
+            last_gnss_alt_for_baro: None,
             last_nhc_ns: 0,
             pending_raw_ev: None,
             pending_continuity_break: false,
@@ -179,6 +181,7 @@ impl GekkZeroEngine {
         self.reorder
             .discard_after(now_mono_ns.saturating_add(MAX_FUTURE_SKEW_NS));
         self.drain_until(cutoff_ns);
+        self.recentre();
         self.fsm.on_tick(now_mono_ns);
         if self.fsm.state == IntegrityState::JammedDenied {
             self.anti_spoof.decay_outage(0.01);
@@ -187,6 +190,57 @@ impl GekkZeroEngine {
         self.pending_continuity_break = false;
         self.last_solution = self.build_solution(now_mono_ns, cb);
         self.last_solution
+    }
+
+    /// Move the local tangent plane to the vehicle.
+    ///
+    /// The plane parts from the ellipsoid by `d²/2R`, 8 m after 10 km. On a long drive the
+    /// barometer, gravity and local GNSS velocity would all contradict it.
+    fn recentre(&mut self) {
+        let Some(old) = self.origin else { return };
+        let p = self.eskf.p;
+        if p.x * p.x + p.y * p.y < RECENTRE_M * RECENTRE_M {
+            return;
+        }
+        let (lat, lon, _) = old.enu_to_lla(p);
+        // The same height datum keeps barometric heights comparable.
+        let new = EnuOrigin::new(lat, lon, old.alt_ellipsoid_m);
+        let rot = old.rotation_to(&new);
+        let convert = |point: Vec3| {
+            let (lat, lon, alt) = old.enu_to_lla(point);
+            new.lla_to_enu(lat, lon, alt)
+        };
+        if let Some((_, gnss, ins)) = &mut self.recovery_prev_pair {
+            *gnss = convert(*gnss);
+            *ins = convert(*ins);
+        }
+        self.recovery_start_meas = self.recovery_start_meas.map(convert);
+        let [x, y] = self.recovery_accum_ins_xy;
+        let accum = rot.mul_vec(Vec3::new(x, y, 0.0));
+        self.recovery_accum_ins_xy = [accum.x, accum.y];
+        self.anti_spoof.change_frame(convert);
+        self.eskf.change_frame(convert(p), rot);
+        self.shadow.change_frame(rot);
+        self.origin = Some(new);
+        self.set_latitude(lat);
+    }
+
+    fn set_latitude(&mut self, lat_deg: f64) {
+        self.eskf.cfg.lat_deg = lat_deg;
+        self.baro.lat_deg = lat_deg;
+    }
+
+    /// Tie the barometer to the filter's present height.
+    fn anchor_baro(&mut self, mono_ns: u64) {
+        // Heights over the old reference must not be compared with later ones.
+        self.last_baro_rel_h = None;
+        self.last_gnss_alt_for_baro = None;
+        // Only once a real unblanked sample has arrived (fixes Audit #14!).
+        if self.baro.has_sample() && !self.baro.is_blanked(mono_ns) {
+            self.baro
+                .anchor(self.baro.last_pressure_pa(), self.eskf.p.z);
+            self.eskf.anchor_baro(self.baro.m_per_pa());
+        }
     }
 
     fn process_event(&mut self, ev: SensorEvent) {
@@ -234,7 +288,7 @@ impl GekkZeroEngine {
             0.0
         };
         let gyro_corr = gyro - self.eskf.b_g - self.eskf.tco_bg;
-        let g_local = gekkzero_core::math::somigliana_gravity(self.cfg.eskf.lat_deg, self.eskf.p.z);
+        let g_local = gekkzero_core::math::somigliana_gravity(self.eskf.cfg.lat_deg, self.eskf.p.z);
         let (stationary_raw, rough_var) =
             self.motion_cue
                 .update(s, gyro_corr, g_local, dt.clamp(0.001, 0.2));
@@ -298,18 +352,24 @@ impl GekkZeroEngine {
     }
 
     fn handle_baro(&mut self, s: &BaroSample) {
-        if let Some((rel_h, z_ref, v_rate)) = self.baro.update(s) {
-            self.last_baro_rel_h = Some((s.mono_ns, rel_h, z_ref, v_rate));
+        let first_sample = !self.baro.has_sample();
+        let reading = self.baro.update(s);
+        let artifact_passed = reading.is_some() && self.baro.needs_anchor();
+        if self.eskf.initialized && (first_sample || artifact_passed) {
+            self.anchor_baro(s.mono_ns);
+            return;
+        }
+        self.last_baro_rel_h = reading.map(|(rel_h, _, _)| (s.mono_ns, rel_h));
+        if let Some((rel_h, z_ref, _)) = reading {
             if self.eskf.initialized && (self.context_flags & context_flags::AIRBORNE_CABIN) == 0 {
                 let std_m = if self.fsm.state == IntegrityState::JammedDenied {
                     1.5
                 } else {
                     2.5
                 };
-                self.eskf.update_baro_height(rel_h, z_ref, std_m, 15.14);
+                self.eskf
+                    .update_baro_height(rel_h, z_ref, self.baro.m_per_pa(), std_m, 15.14);
             }
-        } else {
-            self.last_baro_rel_h = None;
         }
     }
 
@@ -366,8 +426,10 @@ impl GekkZeroEngine {
             let spd = libm::sqrt(vx * vx + vy * vy);
             if spd > 60.0 {
                 self.context_flags |= context_flags::AIRBORNE_CABIN;
-            } else if spd < 45.0 {
+            } else if spd < 45.0 && (self.context_flags & context_flags::AIRBORNE_CABIN) != 0 {
                 self.context_flags &= !context_flags::AIRBORNE_CABIN;
+                // The cabin pressure says nothing about the height the reference was taken at.
+                self.anchor_baro(g.mono_ns);
             }
         }
 
@@ -403,16 +465,11 @@ impl GekkZeroEngine {
                 0.0
             };
             let q_np = Quat::from_accel_and_yaw(self.last_accel, yaw);
+            self.set_latitude(g.lat_deg);
             self.eskf.initialize(Vec3::ZERO, vel, q_np, Quat::IDENTITY);
-            // Only anchor baro if a real unblanked baro sample has arrived (fixes Audit #14!).
-            if self.baro.has_sample() && !self.baro.is_blanked(g.mono_ns) {
-                self.baro.anchor(self.baro.last_pressure_pa(), 0.0);
-            }
+            self.anchor_baro(g.mono_ns);
             self.shadow.sync_from(&self.eskf);
             self.fsm.notify_initialized(g.mono_ns);
-            self.last_gnss_z_for_baro = self
-                .last_baro_rel_h
-                .map(|(_, rh, _, _)| (g.mono_ns, 0.0, rh));
             self.last_solution = self.build_solution(g.mono_ns, false);
             return;
         }
@@ -457,13 +514,13 @@ impl GekkZeroEngine {
 
         // Barometer vertical-rate cross-check over `[prev_t, g.mono_ns]` with true propagated
         // GNSS vertical-diff uncertainty `sqrt(2*v_sig² + 1) / dt_s` (rejects stale baro > 2.0 s).
-        let baro_z_score = match (self.last_baro_rel_h, self.last_gnss_z_for_baro) {
-            (Some((b_ns, rel_h_now, _, _)), Some((prev_t, prev_z, prev_baro_h)))
+        let baro_z_score = match (self.last_baro_rel_h, self.last_gnss_alt_for_baro) {
+            (Some((b_ns, rel_h_now)), Some((prev_t, prev_alt, prev_baro_h)))
                 if g.mono_ns.saturating_sub(b_ns) <= 2_000_000_000 =>
             {
                 let dt_s = (g.mono_ns.saturating_sub(prev_t)) as f64 * 1e-9;
                 if (0.8..10.0).contains(&dt_s) {
-                    let gnss_vrate = (meas_enu.z - prev_z) / dt_s;
+                    let gnss_vrate = (g.alt_ellipsoid_m - prev_alt) / dt_s;
                     let baro_vrate = (rel_h_now - prev_baro_h) / dt_s;
                     let sigma_vrate = libm::sqrt(2.0 * v_sig * v_sig + 1.0) / dt_s;
                     Some((gnss_vrate - baro_vrate) / sigma_vrate.max(1.0))
@@ -593,13 +650,11 @@ impl GekkZeroEngine {
             let drift_m = (meas_enu - self.eskf.p).norm();
             if drift_m > 50.0 {
                 self.eskf.reset_position(meas_enu, r_pos);
+                self.anchor_baro(g.mono_ns);
                 continuity_break = drift_m > 200.0;
                 if continuity_break {
                     self.pending_continuity_break = true;
                 }
-            }
-            if self.baro.has_sample() && !self.baro.is_blanked(g.mono_ns) {
-                self.baro.anchor(self.baro.last_pressure_pa(), meas_enu.z);
             }
             self.shadow.sync_from(&self.eskf);
             self.anti_spoof.reset_cusum();
@@ -634,8 +689,12 @@ impl GekkZeroEngine {
         }
 
         if action.adapt_baselines {
-            if let Some((_, rh, _, _)) = self.last_baro_rel_h {
-                self.last_gnss_z_for_baro = Some((g.mono_ns, meas_enu.z, rh));
+            // The rate needs a pair of fixes 0.8 s apart, also from a 10 Hz receiver.
+            let old_enough = self
+                .last_gnss_alt_for_baro
+                .is_none_or(|(t, _, _)| g.mono_ns.saturating_sub(t) >= 800_000_000);
+            if let (Some((_, rh)), true) = (self.last_baro_rel_h, old_enough) {
+                self.last_gnss_alt_for_baro = Some((g.mono_ns, g.alt_ellipsoid_m, rh));
             }
             if self.shadow.needs_refresh() {
                 self.shadow.sync_from(&self.eskf);
@@ -1117,6 +1176,89 @@ mod tests {
             if k > 100 {
                 assert_eq!(sol.integrity, IntegrityState::Nominal, "k={k}");
             }
+        }
+    }
+
+    /// Pressure at `alt_m` above the height of the first fix, for the weather in [`baro_at`].
+    fn baro_at(mono_ns: u64, alt_m: f64) -> BaroSample {
+        BaroSample {
+            mono_ns,
+            pressure_pa: 101_000.0 * libm::exp(-alt_m / 8_900.0),
+            ambient_temp_c: 30.0,
+            relative_humidity_pct: 50.0,
+        }
+    }
+
+    /// Level road along a parallel at 30 m/s, 20 km without a turn.
+    #[test]
+    fn a_long_straight_drive_is_not_an_attack() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        let deg_per_m = 1.0 / (111_412.0 * libm::cos(60.0 * core::f64::consts::PI / 180.0));
+        for k in 0..13_400u64 {
+            let t = T0 + k * 50_000_000;
+            eng.push_event(SensorEvent::Imu(level_imu(t)));
+            if k % 4 == 0 {
+                eng.push_event(SensorEvent::Baro(baro_at(t, 0.0)));
+            }
+            if k % 20 == 0 {
+                let mut fix = east_fix(t, 0.0);
+                fix.lat_deg = 60.0;
+                fix.lon_deg = 10.0 + k as f64 * 0.05 * 30.0 * deg_per_m;
+                fix.alt_ellipsoid_m = 40.0;
+                fix.vel_enu_mps[0] = 30.0;
+                eng.push_event(SensorEvent::Gnss(fix));
+            }
+            let sol = eng.flush(t);
+            if k > 20 {
+                assert_eq!(sol.integrity, IntegrityState::Nominal, "{k}: {sol:?}");
+                assert!((sol.alt_ellipsoid_m - 40.0).abs() < 1.0, "{k}: {sol:?}");
+                let std_m = libm::sqrt(sol.cov_enu_m2[8]);
+                assert!(std_m > 0.3, "{k}: {std_m}");
+            }
+        }
+    }
+
+    /// A first fix 15 m too high is an ordinary GNSS error: the barometer must not defend it.
+    #[test]
+    fn height_error_of_the_first_fix_is_corrected() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        for k in 0..6_000u64 {
+            let t = T0 + k * TICK;
+            eng.push_event(SensorEvent::Imu(level_imu(t)));
+            if k % 10 == 0 {
+                eng.push_event(SensorEvent::Baro(baro_at(t, 0.0)));
+            }
+            if k % 100 == 0 {
+                let mut fix = east_fix(t, k as f64 * 0.2);
+                fix.alt_ellipsoid_m += if k == 0 { 15.0 } else { 0.0 };
+                eng.push_event(SensorEvent::Gnss(fix));
+            }
+            let sol = eng.flush(t);
+            let error = (sol.alt_ellipsoid_m + 17.2).abs();
+            assert_eq!(sol.integrity, IntegrityState::Nominal, "{k}");
+            assert!(k < 100 || error <= f64::from(sol.vpl_m), "{k}: {error}");
+            assert!(k < 5_000 || error < 1.5, "{k}: {error}");
+        }
+    }
+
+    /// Opening a window mid-climb shifts the pressure, not the car.
+    #[test]
+    fn a_pressure_step_does_not_move_the_car() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        for k in 0..6_000u64 {
+            let t = T0 + k * TICK;
+            eng.push_event(SensorEvent::Imu(level_imu(t)));
+            if k % 4 == 0 {
+                let mut baro = baro_at(t, 0.0);
+                baro.pressure_pa -= if k > 3_000 { 60.0 } else { 0.0 };
+                eng.push_event(SensorEvent::Baro(baro));
+            }
+            if k % 100 == 0 {
+                eng.push_event(SensorEvent::Gnss(east_fix(t, k as f64 * 0.2)));
+            }
+            let sol = eng.flush(t);
+            assert_eq!(sol.integrity, IntegrityState::Nominal, "{k}");
+            assert!((sol.alt_ellipsoid_m + 17.2).abs() < 0.5, "{k}: {sol:?}");
         }
     }
 }

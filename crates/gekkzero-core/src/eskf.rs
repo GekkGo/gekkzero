@@ -200,6 +200,20 @@ impl FejEskf {
         }
     }
 
+    /// Express the state in another local ENU frame, in which the current position is `p`. `rot`
+    /// takes vectors from the old frame into the new one.
+    pub fn change_frame(&mut self, p: Vec3, rot: Mat3) {
+        let q = Quat::from_mat3(rot);
+        self.fej_p = p + rot.mul_vec(self.fej_p - self.p);
+        self.p = p;
+        self.v = rot.mul_vec(self.v);
+        self.fej_v = rot.mul_vec(self.fej_v);
+        self.q_np = q.mul(self.q_np).normalize();
+        self.fej_q_np = q.mul(self.fej_q_np).normalize();
+        self.transform_cov_block(IDX_P, rot);
+        self.transform_cov_block(IDX_V, rot);
+    }
+
     /// Vehicle body forward velocity `v_V^V` in FLU frame (accounting for lever arm!).
     pub fn vehicle_velocity_v(&self, gyro_m: Vec3) -> Vec3 {
         let r_np = self.q_np.to_mat3();
@@ -484,17 +498,36 @@ impl FejEskf {
         self.update_linear::<3>(&h, &nu, &r_vel.0, nis_gate)
     }
 
-    /// Differential barometric altitude update relative to anchored reference `(p_ref, z_ref)`.
+    /// Tie the barometer to the present height, for a tracker that was just anchored at `p.z`.
+    ///
+    /// The anchored reference repeats the current height error, so it holds no news about the
+    /// height itself: `δb_p` becomes a copy of `δp_z`, plus 1 Pa of its own.
+    pub fn anchor_baro(&mut self, m_per_pa: f64) {
+        let pa_per_m = 1.0 / m_per_pa;
+        self.b_p = 0.0;
+        for j in 0..ERR_DIM {
+            self.cov[IDX_BP][j] = pa_per_m * self.cov[IDX_P + 2][j];
+        }
+        for row in self.cov.iter_mut() {
+            row[IDX_BP] = pa_per_m * row[IDX_P + 2];
+        }
+        self.cov[IDX_BP][IDX_BP] += 1.0;
+    }
+
+    /// Differential barometric altitude update relative to anchored reference `(p_ref, z_ref)`:
+    /// `z_ref + rel_h = p_z - m_per_pa * b_p`.
     pub fn update_baro_height(
         &mut self,
         rel_h_baro_m: f64,
         z_ref_m: f64,
+        m_per_pa: f64,
         std_m: f64,
         nis_gate: f64,
     ) -> (f64, bool) {
         let mut h = [[0.0; ERR_DIM]; 1];
         h[0][IDX_P + 2] = 1.0;
-        let nu = [(z_ref_m + rel_h_baro_m) - self.p.z];
+        h[0][IDX_BP] = -m_per_pa;
+        let nu = [(z_ref_m + rel_h_baro_m) - (self.p.z - m_per_pa * self.b_p)];
         let r = [[std_m * std_m]];
         self.update_linear::<1>(&h, &nu, &r, nis_gate)
     }
@@ -691,7 +724,11 @@ impl FejEskf {
     }
 
     fn apply_attitude_reset_jacobian(&mut self, idx: usize, dtheta: Vec3) {
-        let g_mat = Mat3::IDENTITY.add_mat(dtheta.scale(-0.5).skew());
+        self.transform_cov_block(idx, Mat3::IDENTITY.add_mat(dtheta.scale(-0.5).skew()));
+    }
+
+    /// `P ← G P Gᵀ` for a `G` that is `g_mat` on the three states from `idx` and identity elsewhere.
+    fn transform_cov_block(&mut self, idx: usize, g_mat: Mat3) {
         let g_t = g_mat.transpose();
         for j in 0..ERR_DIM {
             let v = [self.cov[idx][j], self.cov[idx + 1][j], self.cov[idx + 2][j]];
@@ -805,6 +842,12 @@ impl ShadowPropagator {
         self.b_g = eskf.b_g + eskf.tco_bg;
         self.lat_deg = eskf.cfg.lat_deg;
         self.vel_var_mps2 = (eskf.cov[IDX_V][IDX_V] + eskf.cov[IDX_V + 1][IDX_V + 1]) * 0.5 + 0.25;
+    }
+
+    /// See [`FejEskf::change_frame`].
+    pub fn change_frame(&mut self, rot: Mat3) {
+        self.v = rot.mul_vec(self.v);
+        self.q_np = Quat::from_mat3(rot).mul(self.q_np).normalize();
     }
 
     pub fn propagate(&mut self, accel_m: Vec3, gyro_m: Vec3, dt: f64) {
