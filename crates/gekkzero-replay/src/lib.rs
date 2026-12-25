@@ -2,6 +2,7 @@
 
 #![deny(clippy::all)]
 
+mod city;
 pub mod mcap_io;
 pub mod metrics;
 pub mod scenarios;

@@ -8,6 +8,8 @@ use gekkzero_core::rng::ChaCha8Rng;
 use gekkzero_core::types::{BaroSample, GnssFix, ImuSample, RawGnssSummary, SensorEvent};
 use serde::{Deserialize, Serialize};
 
+use crate::city::{self, CityDrive, vehicle_to_portrait_phone};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScenarioKind {
     /// Clean Sheikh Zayed Rd cruise + gentle curve (baseline ATE).
@@ -23,16 +25,25 @@ pub enum ScenarioKind {
     SpoofFrogBoil2mps,
     /// Broadband RF jammer (AGC drop + CN0 collapse -> JammedDenied, NOT ConfirmedSpoof).
     BroadbandJammer,
+    /// City drive from a parked start: turns, red lights and a hill, clean GNSS throughout.
+    UrbanStopAndGo,
+    /// The same drive, measured by an Android phone in a tilted portrait windshield mount.
+    UrbanPortraitMount,
+    /// The same drive, with the app suspended for 10 s: no events at all.
+    UrbanAppSuspended,
 }
 
 impl ScenarioKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::CleanHighway,
         Self::MarinaMultipathCanyon,
         Self::TunnelBlackout60s,
         Self::SpoofTeleport5km,
         Self::SpoofFrogBoil2mps,
         Self::BroadbandJammer,
+        Self::UrbanStopAndGo,
+        Self::UrbanPortraitMount,
+        Self::UrbanAppSuspended,
     ];
 
     pub fn name(self) -> &'static str {
@@ -43,6 +54,9 @@ impl ScenarioKind {
             Self::SpoofTeleport5km => "spoof_teleport_5km",
             Self::SpoofFrogBoil2mps => "spoof_frog_boil_2mps",
             Self::BroadbandJammer => "broadband_jammer",
+            Self::UrbanStopAndGo => "urban_stop_and_go",
+            Self::UrbanPortraitMount => "urban_portrait_mount",
+            Self::UrbanAppSuspended => "urban_app_suspended",
         }
     }
 
@@ -73,6 +87,33 @@ pub struct Scenario {
 
 /// Generate a deterministic 100 Hz IMU / 10 Hz baro / 1 Hz GNSS(+Raw) Dubai trace.
 pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
+    match kind {
+        ScenarioKind::UrbanPortraitMount => {
+            let mut sc = generate_scenario(ScenarioKind::UrbanStopAndGo, seed);
+            sc.kind = kind;
+            let to_phone = vehicle_to_portrait_phone();
+            let rotate = |v| to_phone.mul_vec(Vec3::from_array(v)).to_array();
+            for ev in &mut sc.events {
+                if let SensorEvent::Imu(s) = ev {
+                    s.accel_mps2 = rotate(s.accel_mps2);
+                    s.gyro_rad_s = rotate(s.gyro_rad_s);
+                }
+            }
+            return sc;
+        }
+        ScenarioKind::UrbanAppSuspended => {
+            let mut sc = generate_scenario(ScenarioKind::UrbanStopAndGo, seed);
+            sc.kind = kind;
+            let (start, end) = city::CRUISE_S;
+            (sc.fault_start_s, sc.fault_end_s) = (Some(start), Some(end));
+            sc.events.retain(|ev| {
+                let t = ev.mono_ns() as f64 * 1e-9 - 1.0;
+                !(start..end).contains(&t)
+            });
+            return sc;
+        }
+        _ => {}
+    }
     let origin_lat = 25.20;
     let origin_lon = 55.27;
     let origin_alt_ell = -17.2; // ~+10 m MSL with Dubai geoid N = -27.2 m
@@ -86,15 +127,16 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
 
     let duration_s = match kind {
         ScenarioKind::TunnelBlackout60s => 110.0,
+        ScenarioKind::UrbanStopAndGo => city::DURATION_S,
         _ => 75.0,
     };
     let (fault_start_s, fault_end_s) = match kind {
-        ScenarioKind::CleanHighway => (None, None),
         ScenarioKind::MarinaMultipathCanyon => (Some(15.0), Some(55.0)),
         ScenarioKind::TunnelBlackout60s => (Some(20.0), Some(80.0)),
         ScenarioKind::SpoofTeleport5km => (Some(25.0), Some(55.0)),
         ScenarioKind::SpoofFrogBoil2mps => (Some(20.0), Some(55.0)),
         ScenarioKind::BroadbandJammer => (Some(20.0), Some(50.0)),
+        _ => (None, None),
     };
 
     let mut rng = ChaCha8Rng::from_seed_u64(seed ^ ((kind as u64 + 1) * 0x9e37_79b9));
@@ -114,6 +156,8 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
     let true_ba = Vec3::new(0.03, -0.02, 0.01);
     let true_bg = Vec3::new(0.001, -0.001, 0.0008);
 
+    let mut city = (kind == ScenarioKind::UrbanStopAndGo).then(|| CityDrive::new(origin_lat, g_n));
+
     // Accumulated frog-boil spoof offset
     let mut spoof_offset = Vec3::ZERO;
 
@@ -121,39 +165,48 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
         let t = (step as f64) * dt;
         let mono_ns = ((t * 1e9) + 1_000_000_000.0) as u64;
 
-        // Smooth curved highway kinematics + gentle tunnel dip
-        let yaw_rate = match kind {
-            ScenarioKind::TunnelBlackout60s if t > 25.0 && t < 70.0 => 0.02 * libm::sin(t * 0.2),
-            _ => 0.035 * libm::sin(t * 0.12),
-        };
-        let speed = speed0 + 2.5 * libm::sin(t * 0.09);
-        let z_target = match kind {
-            ScenarioKind::TunnelBlackout60s if (20.0..=80.0).contains(&t) => {
-                // Smooth raised-cosine tunnel profile (C¹ slope & zero portal acceleration impulse!)
-                let u = (t - 20.0) / 60.0;
-                -9.0 * (1.0 - libm::cos(2.0 * core::f64::consts::PI * u))
-            }
-            _ => 0.0,
-        };
-        let vz = (z_target - p.z) / dt;
-        yaw += yaw_rate * dt;
-        v = Vec3::new(
-            speed * libm::cos(yaw),
-            speed * libm::sin(yaw),
-            vz.clamp(-3.0, 3.0),
-        );
-        let a_world = (v - prev_v).scale(1.0 / dt);
-        let d_yaw = (yaw - prev_yaw) / dt;
-        p = p + v.scale(dt);
-        prev_v = v;
-        prev_yaw = yaw;
+        let (f_true, g_true) = if let Some(city) = &mut city {
+            let m = city.advance(t);
+            (p, v, yaw) = (m.p, m.v, m.yaw);
+            (m.specific_force, m.angular_rate)
+        } else {
+            // Smooth curved highway kinematics + gentle tunnel dip
+            let yaw_rate = match kind {
+                ScenarioKind::TunnelBlackout60s if t > 25.0 && t < 70.0 => {
+                    0.02 * libm::sin(t * 0.2)
+                }
+                _ => 0.035 * libm::sin(t * 0.12),
+            };
+            let speed = speed0 + 2.5 * libm::sin(t * 0.09);
+            let z_target = match kind {
+                ScenarioKind::TunnelBlackout60s if (20.0..=80.0).contains(&t) => {
+                    // Smooth raised-cosine tunnel profile (C¹ slope & zero portal acceleration impulse!)
+                    let u = (t - 20.0) / 60.0;
+                    -9.0 * (1.0 - libm::cos(2.0 * core::f64::consts::PI * u))
+                }
+                _ => 0.0,
+            };
+            let vz = (z_target - p.z) / dt;
+            yaw += yaw_rate * dt;
+            v = Vec3::new(
+                speed * libm::cos(yaw),
+                speed * libm::sin(yaw),
+                vz.clamp(-3.0, 3.0),
+            );
+            let a_world = (v - prev_v).scale(1.0 / dt);
+            let d_yaw = (yaw - prev_yaw) / dt;
+            p = p + v.scale(dt);
+            prev_v = v;
+            prev_yaw = yaw;
 
-        // Rigid windshield phone aligned with vehicle FLU frame
-        let q_np = Quat::from_yaw(yaw);
-        let r_np = q_np.to_mat3();
-        // f^P = R_NPᵀ * (a_world - g_n)
-        let f_true = r_np.transpose().mul_vec(a_world - g_n);
-        let g_true = Vec3::new(0.0, 0.0, d_yaw);
+            // Rigid windshield phone aligned with vehicle FLU frame
+            let q_np = Quat::from_yaw(yaw);
+            let r_np = q_np.to_mat3();
+            // f^P = R_NPᵀ * (a_world - g_n)
+            let f_true = r_np.transpose().mul_vec(a_world - g_n);
+            let g_true = Vec3::new(0.0, 0.0, d_yaw);
+            (f_true, g_true)
+        };
 
         let die_temp_c = 45.0 - (25.0 * (t / duration_s).clamp(0.0, 1.0)) as f32; // 45°C -> 20°C AC ramp
         events.push(SensorEvent::Imu(ImuSample {
@@ -242,6 +295,9 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
                 osnma_status: 0,
                 sv_count: 11,
             };
+            if v.norm() < 0.5 {
+                raw.cross_sv_fading_corr = f32::NAN;
+            }
 
             let mut gnss_p = p + Vec3::new(
                 1.5 * rng.next_normal(),
