@@ -123,6 +123,7 @@
     }
     nav.top-links a {
       text-decoration: none;
+      line-height: 24px;
       transition: color 0.15s ease;
     }
     nav.top-links a:hover { color: #ffffff; }
@@ -204,7 +205,7 @@
     }
     .hero-top {
       display: grid;
-      grid-template-columns: 1.55fr 1fr;
+      grid-template-columns: 1.55fr minmax(378px, 1fr);
       gap: 32px;
       align-items: center;
     }
@@ -277,7 +278,11 @@
       border: 1px solid var(--obsidian-line);
       border-radius: 20px;
       padding: 18px;
+      overflow-x: auto;
     }
+    /* Below these widths the labels get too small to read, so the diagrams scroll instead. */
+    .hero-diagram svg { display: block; min-width: 340px; }
+    .arch-card svg { display: block; min-width: 860px; }
     .hero-metrics {
       border-top: 1px solid var(--obsidian-line);
       padding-top: 22px;
@@ -379,7 +384,7 @@
       grid-template-columns: 1.75fr 1fr;
       gap: 18px;
     }
-    .sandbox-grid > *, main > *, section > * { min-width: 0; }
+    .sandbox-grid > *, .grid-2 > *, .grid-3 > *, main > *, section > * { min-width: 0; }
     .card {
       background: var(--paper);
       border: 1px solid var(--line);
@@ -393,6 +398,7 @@
       background: var(--canvas-bg);
       height: 470px;
     }
+    .map-card { align-self: start; }
     canvas { display: block; width: 100%; height: 100%; }
     .legend {
       position: absolute;
@@ -442,15 +448,16 @@
       gap: 12px;
       background: var(--paper);
     }
-    .scrubber input { flex: 1; min-width: 0; width: 100%; accent-color: var(--brand-focus); }
+    .scrubber input { flex: 1; min-width: 0; width: 100%; height: 24px; accent-color: var(--brand-focus); }
 
-    .stats { padding: 18px; display: grid; gap: 14px; align-content: start; }
+    .stats { padding: 18px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; }
     .state-box {
       border-radius: 16px;
       padding: 14px 16px;
       border: 1px solid var(--line);
       background: var(--surface);
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
       gap: 10px;
@@ -462,6 +469,7 @@
       letter-spacing: 0.08em;
       color: var(--muted);
     }
+    .nav-mode { text-align: right; }
     .state-value { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; }
     .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .kpi {
@@ -671,7 +679,7 @@
       font-size: 13px;
       color: #cfcfca;
     }
-    .footer-links a { text-decoration: none; }
+    .footer-links a { text-decoration: none; line-height: 24px; }
     .footer-links a:hover { color: #ffffff; }
     .footer-fine {
       font-size: 12px;
@@ -693,7 +701,23 @@
     @media (max-width: 600px) {
       .status-pill { display: none; }
       .canvas-wrap { height: 390px; }
+      .hero { padding: 28px 18px 22px; }
+      .hero-diagram { padding: 12px; }
       .hero-metrics { grid-template-columns: 1fr 1fr; }
+      .topbar .brand-tag { display: none; }
+      .nav-mode { text-align: left; }
+      .legend, .hud-banner { left: 8px; font-size: 11px; }
+      .legend { top: 8px; padding: 5px 10px; gap: 2px 10px; }
+      .hud-banner { right: 8px; bottom: 8px; padding: 7px 10px; gap: 2px 8px; }
+    }
+    @media (pointer: coarse) {
+      .controls select, .controls button, .copy-btn, .nav-cta { min-height: 44px; min-width: 44px; }
+      .copy-btn { padding: 5px 16px; }
+      .icon-btn { width: 44px; height: 44px; }
+      .scrubber { padding: 4px 16px; }
+      .scrubber input { height: 44px; }
+      .footer-links a { line-height: 44px; }
+      .footer-links { gap: 0 18px; }
     }
   </style>
 </head>
@@ -835,7 +859,7 @@
       <p class="note" id="scenarioNote"></p>
 
       <div class="sandbox-grid">
-        <div class="card">
+        <div class="card map-card">
           <div class="canvas-wrap">
             <canvas id="mapCanvas"></canvas>
             <div class="legend">
@@ -862,7 +886,7 @@
               <div class="state-label">Integrity State</div>
               <div class="state-value" id="stateVal">Uninit</div>
             </div>
-            <div style="text-align:right">
+            <div class="nav-mode">
               <div class="state-label">Nav Mode</div>
               <div style="font-weight:600;font-size:14px" id="navVal">Initializing</div>
             </div>
