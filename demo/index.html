@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <!-- Same policy as in _headers, which GitHub Pages ignores. Change both together. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta name="description" content="GekkZero — open-source, #![no_std], zero-alloc, spoof-resistant 6-DoF positioning kernel in Rust compiled to 31.8 KiB WebAssembly." />
@@ -1232,7 +1234,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       </div>
       <div class="footer-fine">
         © 2026 GekkGo Contributors · Dual-licensed <strong>Apache-2.0 OR MIT</strong>. Compiled <code>.ggtile</code> road-graph packs remain physically separate under ODbL v1.0.
-        Interactive figures run a deterministic synthetic Dubai physics trace in local WebAssembly; no telemetry or location data leaves your browser.
+        Interactive figures run a deterministic synthetic Dubai physics trace in local WebAssembly; the page has no telemetry and sends no location data. Its two web fonts are loaded from Google Fonts, so Google sees your IP address.
         Apple Maps, CarPlay, Google Maps, Android, MapLibre, and ROS 2 are trademarks of their respective owners; GekkZero is an independent open-source positioning kernel.
       </div>
     </div>
