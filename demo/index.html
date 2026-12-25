@@ -6,6 +6,16 @@
   <meta name="referrer" content="strict-origin-when-cross-origin" />
   <meta name="description" content="GekkZero — open-source, #![no_std], zero-alloc, spoof-resistant 6-DoF positioning kernel in Rust compiled to 31.8 KiB WebAssembly." />
   <title>GekkZero — Open-Source Spoof-Resistant Positioning Research</title>
+  <script>
+    // Before the first paint: a saved choice wins, otherwise the system setting counts.
+    (() => {
+      let saved = null;
+      try { saved = localStorage.getItem("gekkzero-theme"); } catch { /* storage is blocked */ }
+      if (saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet" />
@@ -24,6 +34,9 @@
       --obsidian-ink: #eaeae7;
       --obsidian-muted: #a1a19d;
       --brand: #267858;
+      --brand-text: #1f6449;
+      --track: #71717a;
+      --raw: #dc2626;
       --brand-mint: #79b99e;
       --brand-focus: #4c947d;
       --glass-nav: rgba(17, 17, 17, 0.88);
@@ -49,12 +62,38 @@
       --canvas-bg: #161615;
       --grid-line: #242422;
       --brand: #79b99e;
+      --brand-text: #79b99e;
+      --track: #a1a1aa;
+      --raw: #f87171;
       --ok: #79b99e;
       --shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
     }
 
     * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
+    html { scroll-behavior: smooth; scroll-padding-top: 86px; }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      * { transition: none !important; }
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .skip-link {
+      position: absolute;
+      top: -60px;
+      left: 18px;
+      z-index: 50;
+      padding: 11px 20px;
+      border-radius: 999px;
+      background: var(--ink);
+      color: var(--paper);
+    }
+    .skip-link:focus { top: 10px; }
     body {
       margin: 0;
       font-family: "Outfit", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -67,7 +106,7 @@
       font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
     }
     a { color: inherit; }
-    button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible {
+    button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-visible {
       outline: 2px solid var(--brand-focus);
       outline-offset: 2px;
     }
@@ -308,7 +347,7 @@
     .hm-s { font-size: 12px; color: var(--obsidian-muted); margin-top: 2px; }
 
     /* Section headings */
-    section { scroll-margin-top: 86px; display: grid; gap: 18px; }
+    section { display: grid; gap: 18px; }
     .sec-head {
       display: flex;
       flex-wrap: wrap;
@@ -366,12 +405,12 @@
       color: var(--paper);
       border-color: var(--ink);
     }
-    .controls button.active {
+    .controls button[aria-pressed="true"] {
       background: var(--bad);
       color: #ffffff;
       border-color: var(--bad);
     }
-    .controls button.jam-active {
+    #injDrop[aria-pressed="true"] {
       background: var(--jam);
       color: #ffffff;
       border-color: var(--jam);
@@ -422,6 +461,8 @@
       margin-right: 5px;
       vertical-align: -1px;
     }
+    .legend i.line { width: 16px; height: 0; border-radius: 0; border-top: 3px solid var(--ink); vertical-align: 3px; }
+    .legend i.dashed { border-top: 2px dashed var(--track); }
     .hud-banner {
       position: absolute;
       bottom: 14px;
@@ -522,7 +563,7 @@
       padding: 2px 8px;
       border-radius: 999px;
       background: rgba(220, 38, 38, 0.12);
-      color: #dc2626;
+      color: #b91c1c;
       border: 1px solid rgba(220, 38, 38, 0.25);
       font-weight: 600;
     }
@@ -568,8 +609,10 @@
       padding: 3px 9px;
       border-radius: 999px;
       background: rgba(38, 120, 88, 0.12);
-      color: var(--brand);
+      color: var(--brand-text);
     }
+    .svg-muted { fill: var(--muted); }
+    .svg-brand { fill: var(--brand-text); }
     .honest-banner {
       background: var(--surface);
       border: 1px solid var(--line);
@@ -722,6 +765,7 @@
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#top">Skip to content</a>
   <div class="topbar-wrap">
     <header class="topbar">
       <a class="brand-link" href="#top">
@@ -768,7 +812,7 @@
             <a class="btn-ghost" href="#contribute">Contribute / Cite</a>
           </div>
         </div>
-        <div class="hero-diagram" aria-label="Sensor fusion loop schematic">
+        <div class="hero-diagram" role="region" tabindex="0" aria-label="Sensor fusion loop schematic">
           <svg viewBox="0 0 360 220" width="100%" role="img" aria-label="GekkZero positioning kernel flow">
             <rect x="10" y="16" width="108" height="36" rx="10" fill="#232321" stroke="#3a3a37"/>
             <text x="64" y="38" fill="#eaeae7" font-family="JetBrains Mono, monospace" font-size="11" text-anchor="middle">IMU 100 Hz</text>
@@ -835,6 +879,7 @@
         </p>
       </div>
 
+      <div class="sr-only" id="liveStatus" role="status"></div>
       <div class="controls">
         <select id="scenarioSelect" aria-label="Scenario">
           <option value="tunnel">Shindagha 60 s Tunnel Blackout</option>
@@ -852,20 +897,20 @@
           <option value="10">10×</option>
         </select>
         <div class="sep"></div>
-        <button id="injTeleport">Inject +5 km Spoof</button>
-        <button id="injRamp">Toggle Frog-Boil</button>
-        <button id="injDrop">Drop Signal</button>
+        <button id="injTeleport" aria-pressed="false">Inject +5 km Spoof</button>
+        <button id="injRamp" aria-pressed="false">Toggle Frog-Boil</button>
+        <button id="injDrop" aria-pressed="false">Drop Signal</button>
       </div>
       <p class="note" id="scenarioNote"></p>
 
       <div class="sandbox-grid">
         <div class="card map-card">
           <div class="canvas-wrap">
-            <canvas id="mapCanvas"></canvas>
+            <canvas id="mapCanvas" role="img" aria-label="Map with the ground truth, the raw GNSS fixes, the fused track and its HPL ring. The values at the selected second are listed after the timeline."></canvas>
             <div class="legend">
-              <span><i style="background:#a1a1aa"></i>Ground Truth</span>
-              <span><i style="background:#dc2626"></i>Raw GNSS</span>
-              <span><i style="background:var(--ink)"></i>GekkZero Fused</span>
+              <span><i class="line dashed"></i>Ground Truth</span>
+              <span><i style="background:var(--raw)"></i>Raw GNSS</span>
+              <span><i class="line"></i>GekkZero Fused</span>
               <span><i id="hplLegendDot" style="background:rgba(38,120,88,0.35);border:1px solid #267858"></i>HPL Ring<span id="hplHint" style="visibility:hidden"> (enlarged)</span></span>
             </div>
             <div class="hud-banner">
@@ -950,7 +995,7 @@
         </div>
       </div>
 
-      <div class="arch-card" aria-label="Multi-rate execution architecture">
+      <div class="arch-card" role="region" tabindex="0" aria-label="Multi-rate execution architecture">
         <svg viewBox="0 0 980 215" width="100%" role="img" aria-label="GekkZero multi-rate execution pipeline">
           <defs>
             <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -959,7 +1004,7 @@
           </defs>
           <!-- Column 1: OS -->
           <rect x="12" y="20" width="160" height="175" rx="16" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-dasharray="4 4"/>
-          <text x="92" y="42" fill="#6e6e70" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">HOST OS PRODUCERS</text>
+          <text x="92" y="42" class="svg-muted" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">HOST OS PRODUCERS</text>
           <rect x="28" y="56" width="128" height="32" rx="8" fill="#111111"/><text x="92" y="76" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">IMU + Die Temp</text>
           <rect x="28" y="98" width="128" height="32" rx="8" fill="#111111"/><text x="92" y="118" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">Unfused Baro</text>
           <rect x="28" y="140" width="128" height="32" rx="8" fill="#111111"/><text x="92" y="160" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">GNSS (PVT / Raw)</text>
@@ -971,10 +1016,10 @@
 
           <!-- Column 2: rtrb -->
           <rect x="212" y="48" width="132" height="128" rx="14" fill="#267858" fill-opacity="0.1" stroke="#267858" stroke-opacity="0.45"/>
-          <text x="278" y="80" fill="#267858" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600" text-anchor="middle">rtrb SPSC RINGS</text>
+          <text x="278" y="80" class="svg-brand" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600" text-anchor="middle">rtrb SPSC RINGS</text>
           <text x="278" y="102" fill="currentColor" font-family="Outfit, sans-serif" font-size="12" text-anchor="middle">Wait-free bounded</text>
           <text x="278" y="120" fill="currentColor" font-family="Outfit, sans-serif" font-size="12" text-anchor="middle">drain (64 / stream)</text>
-          <text x="278" y="146" fill="#6e6e70" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">CLOCK_BOOTTIME</text>
+          <text x="278" y="146" class="svg-muted" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">CLOCK_BOOTTIME</text>
 
           <line x1="344" y1="112" x2="386" y2="112" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
 
@@ -998,7 +1043,7 @@
 
           <!-- Column 4: Outputs -->
           <rect x="792" y="20" width="176" height="175" rx="16" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-dasharray="4 4"/>
-          <text x="880" y="42" fill="#6e6e70" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">BINDINGS &amp; HOSTS</text>
+          <text x="880" y="42" class="svg-muted" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">BINDINGS &amp; HOSTS</text>
           <rect x="808" y="56" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="76" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">C11 ABI (200 B)</text>
           <rect x="808" y="98" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="118" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">WASM (31.8 KiB)</text>
           <rect x="808" y="140" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Maps · ROS 2 · MAV</text>
@@ -1074,7 +1119,7 @@
         </p>
       </div>
 
-      <div class="table-wrap">
+      <div class="table-wrap" role="region" tabindex="0" aria-label="Benchmark scorecard">
         <table>
           <thead>
             <tr>
@@ -1134,9 +1179,9 @@
         <div>
           <div class="copy-row">
             <span class="state-label">Quickstart</span>
-            <button class="copy-btn" data-copy="quickstartCode">Copy</button>
+            <button class="copy-btn" data-copy="quickstartCode" aria-label="Copy quickstart commands">Copy</button>
           </div>
-          <pre class="codebox" id="quickstartCode">git clone https://github.com/GekkGo/gekkzero.git
+          <pre class="codebox" id="quickstartCode" role="region" tabindex="0" aria-label="Quickstart commands">git clone https://github.com/GekkGo/gekkzero.git
 cd gekkzero
 cargo test --workspace --exclude gekkzero-wasm --release
 cargo run --release -p gekkzero-cli -- bench --verify-determinism
@@ -1145,9 +1190,9 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
         <div>
           <div class="copy-row">
             <span class="state-label">Cite GekkZero (BibTeX)</span>
-            <button class="copy-btn" data-copy="bibCode">Copy</button>
+            <button class="copy-btn" data-copy="bibCode" aria-label="Copy BibTeX entry">Copy</button>
           </div>
-          <pre class="codebox" id="bibCode">@software{gekkzero2026,
+          <pre class="codebox" id="bibCode" role="region" tabindex="0" aria-label="BibTeX entry">@software{gekkzero2026,
   title  = {GekkZero: Open-Source, Spoof-Resistant,
             Zero-Alloc 6-DoF Positioning Engine},
   author = {GekkGo Contributors},
@@ -1201,9 +1246,14 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       "CELL_WIFI_CONFLICT","GRAPH_IMPLAUSIBLE"
     ];
     const STATE_COLOR = {
-      Uninit: "#71717a", Nominal: "#267858", DegradedMultipath: "#d97706",
-      JammedDenied: "#4f46e5", SuspectSpoof: "#ea580c", ConfirmedSpoof: "#dc2626",
-      RecoveryAcquisition: "#0284c7"
+      Uninit: "#71717a", Nominal: "#267858", DegradedMultipath: "#b45309",
+      JammedDenied: "#4f46e5", SuspectSpoof: "#c2410c", ConfirmedSpoof: "#dc2626",
+      RecoveryAcquisition: "#0369a1"
+    };
+    const STATE_COLOR_DARK = {
+      Uninit: "#a1a1aa", Nominal: "#79b99e", DegradedMultipath: "#f59e0b",
+      JammedDenied: "#818cf8", SuspectSpoof: "#fb923c", ConfirmedSpoof: "#f87171",
+      RecoveryAcquisition: "#38bdf8"
     };
 
     const STATE_TEXT = {
@@ -1236,12 +1286,14 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
 
     let wasm = null;
     let sim = null;
-    let playing = true;
+    let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let announced = "";
     let lastTickMs = 0;
     let rafId = null;
     let scrubTarget = null;
     const INJECT_BUTTONS = { teleport: "injTeleport", ramp: "injRamp", drop: "injDrop" };
     const $ = (id) => document.getElementById(id);
+    const announce = (text) => { $("liveStatus").textContent = text; };
 
     function isDark() {
       return document.documentElement.getAttribute("data-theme") === "dark";
@@ -1250,8 +1302,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       return STATES[st] || `State ${st}`;
     }
     function stateColorForTheme(stName) {
-      if (stName === "Nominal" && isDark()) return "#79b99e";
-      return STATE_COLOR[stName] || (isDark() ? "#eaeae7" : "#101010");
+      return (isDark() ? STATE_COLOR_DARK : STATE_COLOR)[stName] || (isDark() ? "#eaeae7" : "#101010");
     }
 
     function enuToLla(x, y, z) {
@@ -1286,7 +1337,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       $("playBtn").textContent = atEnd() ? "Replay" : playing ? "Pause" : "Play";
       const inj = injectionAt(sim.displayT + 1);
       for (const [key, id] of Object.entries(INJECT_BUTTONS)) {
-        $(id).className = !inj[key] ? "" : key === "drop" ? "jam-active" : "active";
+        $(id).setAttribute("aria-pressed", String(inj[key]));
       }
     }
     function scheduleLoop() {
@@ -1370,6 +1421,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       if (!sim) return;
       if (atEnd()) {
         $("hudLeft").textContent = "Run finished: scrub back or replay to inject";
+        announce($("hudLeft").textContent);
         return;
       }
       const shown = sim.displayT, t = shown + 1;
@@ -1382,6 +1434,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       if (sim.tSec > t) initSim();
       sim.changes = changes;
       showSecond(shown);
+      announce(`${$(INJECT_BUTTONS[key]).textContent}: ${next[key] ? "on" : "off"} from ${t} s`);
     }
 
     function stepOneSecond() {
@@ -1509,7 +1562,10 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
         : SCENARIOS[sim.kind].text;
       document.getElementById("hudRight").textContent = `Loop tick avg (incl. JS): ${fmtNum(s.tickUs, 1, " µs")}`;
       document.getElementById("scrub").value = String(sim.displayT);
+      $("scrub").setAttribute("aria-valuetext", `${sim.displayT} s, ${stName}`);
       document.getElementById("timeLbl").textContent = sim.displayT + "s";
+      if (stName !== announced) announce(`${sim.displayT} s: ${stName}. ${$("stateNote").textContent}`);
+      announced = stName;
       syncControls();
 
       const faultsBox = document.getElementById("faultsBox");
@@ -1547,6 +1603,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const cs = getComputedStyle(document.documentElement);
       const gridColor = cs.getPropertyValue("--grid-line").trim() || "#ebebe8";
       const fusedColor = isDark() ? "#eaeae7" : "#101010";
+      const trackColor = cs.getPropertyValue("--track").trim(), rawColor = cs.getPropertyValue("--raw").trim();
       const puckCore = isDark() ? "#111111" : "#ffffff";
 
       const lastE = est[n - 1];
@@ -1593,7 +1650,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
         ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(w, py); ctx.stroke();
       }
 
-      ctx.setLineDash([5, 5]); ctx.strokeStyle = "#a1a1aa"; ctx.lineWidth = 2;
+      ctx.setLineDash([5, 5]); ctx.strokeStyle = trackColor; ctx.lineWidth = 2;
       ctx.beginPath();
       gt.forEach(([x, y], i) => { const [px, py] = toPx(x, y); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
       ctx.stroke(); ctx.setLineDash([]);
@@ -1601,7 +1658,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       for (const r of raw) {
         if (!r || !Number.isFinite(r[0]) || !Number.isFinite(r[1])) continue;
         const [px, py] = toPx(r[0], r[1]);
-        ctx.fillStyle = "rgba(220,38,38,0.68)";
+        ctx.fillStyle = rawColor;
         ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI * 2); ctx.fill();
       }
 
@@ -1657,11 +1714,10 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     }
 
     document.getElementById("themeBtn").onclick = () => {
-      if (isDark()) {
-        document.documentElement.removeAttribute("data-theme");
-      } else {
-        document.documentElement.setAttribute("data-theme", "dark");
-      }
+      const dark = !isDark();
+      if (dark) document.documentElement.setAttribute("data-theme", "dark");
+      else document.documentElement.removeAttribute("data-theme");
+      try { localStorage.setItem("gekkzero-theme", dark ? "dark" : "light"); } catch { /* storage is blocked */ }
       render();
     };
     $("scenarioSelect").onchange = restart;
