@@ -26,7 +26,7 @@
  * - World = ENU, vehicle body = FLU (REP-103), IMU samples in the phone frame. The accelerometer
  *   reads +9.8 m/s^2 on the axis pointing up when at rest (iOS reports the opposite sign, in g).
  * - SI units and degrees as named in the fields. Pressure is in Pa: Android and iOS report hPa and
- *   kPa, and a value outside 30000..120000 is ignored.
+ *   kPa, and a value outside 30000..120000 is refused.
  * - AGC follows the AOSP sign: more negative `agc_level_db` = higher RF input power.
  *
  * Missing values

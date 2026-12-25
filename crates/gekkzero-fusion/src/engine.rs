@@ -320,8 +320,13 @@ impl GekkZeroEngine {
 
     fn handle_speed(&mut self, s: &SpeedSample) {
         if self.eskf.initialized {
+            let std_mps = if s.std_mps > 0.0 {
+                s.std_mps.max(0.2)
+            } else {
+                UNKNOWN_SPEED_ACC_MPS as f64
+            };
             self.eskf
-                .update_vehicle_speed(s.speed_mps, self.last_gyro, s.std_mps.max(0.2));
+                .update_vehicle_speed(s.speed_mps, self.last_gyro, std_mps);
         }
     }
 
@@ -754,7 +759,8 @@ impl GekkZeroEngine {
 /// Hosts report a missing accuracy as `0` (Android), a negative number (iOS) or NaN. Each of them
 /// would be clamped to the *best* accuracy, so substitute a poor one.
 fn with_known_accuracies(mut g: GnssFix) -> GnssFix {
-    let known = |acc: f32| acc.is_finite() && acc > 0.0;
+    // Beyond 1000 km the squares overflow the single-precision protection levels.
+    let known = |acc: f32| acc > 0.0 && acc <= 1e6;
     if !known(g.h_acc_m) {
         g.h_acc_m = UNKNOWN_POS_ACC_M;
     }
@@ -762,7 +768,7 @@ fn with_known_accuracies(mut g: GnssFix) -> GnssFix {
         g.v_acc_m = UNKNOWN_POS_ACC_M;
     }
     // On iOS a negative speed accuracy marks the velocity itself as invalid.
-    if g.speed_acc_mps < 0.0 || g.vel_enu_mps.iter().any(|v| !v.is_finite()) {
+    if g.speed_acc_mps < 0.0 || !g.vel_enu_mps.iter().all(|v| v.abs() <= 1_000.0) {
         g.has_velocity = false;
         g.vel_enu_mps = [0.0; 3];
     }
@@ -1030,7 +1036,13 @@ mod tests {
         let mut fix = east_fix(t, 100.0);
         fix.h_acc_m = -1.0; // iOS: latitude and longitude are invalid
         assert!(!eng.push_event(SensorEvent::Gnss(fix)));
-        assert_eq!(eng.rejected_count, refused + 1);
+        assert!(!eng.push_event(SensorEvent::Baro(BaroSample {
+            mono_ns: t,
+            pressure_pa: 1_013.25, // hPa
+            ambient_temp_c: 30.0,
+            relative_humidity_pct: 50.0,
+        })));
+        assert_eq!(eng.rejected_count, refused + 2);
 
         // An invalid velocity must neither discard nor poison the position it came with.
         let mut fix = east_fix(t, 99.8);
@@ -1056,6 +1068,22 @@ mod tests {
         let mut fix = east_fix(T0, 0.0);
         fix.speed_acc_mps = -1.0;
         assert!(!with_known_accuracies(fix).has_velocity);
+
+        let after_speed_sample = |std_mps| {
+            let mut eng = GekkZeroEngine::new(EngineConfig::default());
+            let mono_ns = drive_east(&mut eng, 200);
+            eng.push_event(SensorEvent::Speed(SpeedSample {
+                mono_ns,
+                speed_mps: 25.0,
+                std_mps,
+            }));
+            eng.flush(mono_ns).vel_enu_mps[0]
+        };
+        let poor = after_speed_sample(2.0);
+        assert!(poor < after_speed_sample(0.2) - 0.1);
+        for missing in [0.0, -1.0, f64::NAN] {
+            assert_eq!(after_speed_sample(missing), poor, "{missing}");
+        }
     }
 
     #[test]

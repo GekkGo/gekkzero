@@ -91,7 +91,7 @@ impl Session {
         Self {
             start_ns: START_NS[seed as usize % START_NS.len()],
             east_mps: g.pick(&[0.0, 1.0, 20.0, 60.0, 250.0]),
-            lat_deg: g.pick(&[25.2, 0.0, -33.9, 60.2, 89.9, -89.999]),
+            lat_deg: g.pick(&[25.2, 0.0, -33.9, 60.2, 89.9, 90.0, -90.0]),
             lon_deg: g.pick(&[55.27, 0.0, 179.999_9, -180.0, 360.0]),
             extreme_motion: g.one_in(4),
             invalid_one_in: g.pick(&[5, 50, u64::MAX]),
@@ -100,8 +100,7 @@ impl Session {
 
     fn imu(&self, g: &mut Gen, mono_ns: u64) -> ImuSample {
         let (a, w) = if self.extreme_motion && g.one_in(5) {
-            // Faster rotation in 10-500 ms steps still blows up the attitude covariance.
-            (2_000.0, 10.0)
+            (2_000.0, 200.0)
         } else {
             (0.5, 0.05)
         };
@@ -123,7 +122,7 @@ impl Session {
         GnssFix {
             mono_ns,
             utc_ns: g.pick(&[0, 1_790_000_000_000_000_000, u64::MAX]),
-            lat_deg: (self.lat_deg + spoof_deg).clamp(-89.999, 89.999),
+            lat_deg: (self.lat_deg + spoof_deg).clamp(-90.0, 90.0),
             lon_deg: (self.lon_deg + east_deg).clamp(-360.0, 360.0),
             alt_ellipsoid_m: if g.odd() {
                 g.pick(&[11_000.0, -100_000.0, 100_000.0])
@@ -138,19 +137,19 @@ impl Session {
                 0.0,
                 1e-3,
                 1_500.0,
-                1e6,
+                f32::MAX,
                 f32::INFINITY,
                 f32::NAN,
             ]),
-            v_acc_m: g.pick(&[5.0, 5.0, 5.0, 0.0, -1.0, 1e6, f32::INFINITY, f32::NAN]),
+            v_acc_m: g.pick(&[5.0, 5.0, 5.0, 0.0, -1.0, f32::MAX, f32::INFINITY, f32::NAN]),
             vel_enu_mps: [
                 if g.odd() {
-                    g.pick(&[f32::NAN, f32::INFINITY])
+                    g.pick(&[f32::NAN, f32::INFINITY, f32::MAX])
                 } else {
                     self.east_mps as f32
                 },
                 0.0,
-                if g.odd() { f32::NEG_INFINITY } else { 0.0 },
+                if g.odd() { f32::MIN } else { 0.0 },
             ],
             speed_acc_mps: g.optional(0.4),
             has_velocity: !g.one_in(4),
@@ -191,7 +190,7 @@ impl Session {
             2 => SensorEvent::RawGnss(self.raw(g, mono_ns)),
             3 => SensorEvent::Baro(BaroSample {
                 mono_ns,
-                pressure_pa: g.pick(&[101_325.0, 101_300.0, 0.0, -5.0, 1e-300, f64::MAX]),
+                pressure_pa: g.pick(&[101_325.0, 101_300.0, 101_325.0, 30_000.0, 120_000.0]),
                 ambient_temp_c: g.optional(30.0),
                 relative_humidity_pct: g.optional(50.0),
             }),
@@ -220,13 +219,21 @@ impl Session {
         let axis = g.below(3) as usize;
         let mut imu = self.imu(g, mono_ns);
         let mut fix = self.gnss(g, mono_ns);
-        match g.below(7) {
+        match g.below(8) {
             0 => imu.accel_mps2[axis] = bad,
             1 => imu.gyro_rad_s[axis] = bad,
             2 => fix.lat_deg = bad,
             3 => fix.lon_deg = bad,
             4 => fix.alt_ellipsoid_m = bad,
             5 => fix.h_acc_m = -1.0,
+            6 => {
+                return SensorEvent::Baro(BaroSample {
+                    mono_ns,
+                    pressure_pa: g.pick(&[bad, 0.0, -5.0, 1e-300, 1_013.25, 120_001.0]),
+                    ambient_temp_c: 30.0,
+                    relative_humidity_pct: 50.0,
+                });
+            }
             _ => {
                 return SensorEvent::Speed(SpeedSample {
                     mono_ns,
