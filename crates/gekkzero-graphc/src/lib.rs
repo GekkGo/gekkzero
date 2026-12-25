@@ -19,6 +19,8 @@ use gekkzero_graph::{
 };
 
 const MAX_I16_COORD_M: f64 = 1638.35;
+/// Larger gaps between a polyline and its nodes are not rounding, and a match would jump across them.
+const MAX_ENDPOINT_GAP_M: f64 = 1.0;
 
 #[derive(Clone, Debug)]
 pub struct SourceNode {
@@ -84,6 +86,14 @@ pub fn compile_single_tile(
         if !n.x_m.is_finite() || !n.y_m.is_finite() || !n.z_m.is_finite() {
             return Err(format!("Node {ni} has non-finite coordinates"));
         }
+        if n.x_m.abs() > MAX_I16_COORD_M
+            || n.y_m.abs() > MAX_I16_COORD_M
+            || (n.z_m - base_z_m).abs() > MAX_I16_COORD_M
+        {
+            return Err(format!(
+                "Node {ni} is more than {MAX_I16_COORD_M} m from the tile origin"
+            ));
+        }
         if !(-12..=12).contains(&n.layer) {
             return Err(format!("Node {ni} layer {} out of -12..=12", n.layer));
         }
@@ -101,6 +111,12 @@ pub fn compile_single_tile(
         }
         if !e.width_m.is_finite() || e.width_m <= 0.0 || !e.banking_deg.is_finite() {
             return Err(format!("Edge {ei} has invalid width or banking"));
+        }
+        // Edges are directed, so each one already says which way it may be driven.
+        if e.transit_flags & edge_flags::ONEWAY_REV != 0 {
+            return Err(format!(
+                "Edge {ei} runs against its own one-way flag: swap u and v and set ONEWAY_FWD"
+            ));
         }
         adj_lists[e.u as usize].push(ei as u16);
         if e.portal_id != 0 {
@@ -141,6 +157,16 @@ pub fn compile_single_tile(
     for (ei, e) in edges.iter().enumerate() {
         if e.pts.len() < 2 {
             return Err(format!("Edge {ei} has fewer than 2 vertices"));
+        }
+        for (p, ni) in [(e.pts[0], e.u), (e.pts[e.pts.len() - 1], e.v)] {
+            let n = &nodes[ni as usize];
+            let (dx, dy, dz) = (p[0] - n.x_m, p[1] - n.y_m, p[2] - n.z_m);
+            let gap = libm::sqrt(dx * dx + dy * dy + dz * dz);
+            if gap > MAX_ENDPOINT_GAP_M {
+                return Err(format!(
+                    "Edge {ei} polyline ends {gap:.1} m away from node {ni}"
+                ));
+            }
         }
         let geom_off = TileView::pack_geom_ref(vtx_cursor, e.pts.len() as u32)
             .ok_or_else(|| format!("Edge {ei} vertex range overflow"))?;
@@ -194,6 +220,9 @@ pub fn compile_single_tile(
         if max_grade_pct > 15.0 {
             qa.steep_grade_warnings
                 .push(format!("Edge {ei} max grade {max_grade_pct:.1}% > 15%"));
+        }
+        if total_len < 0.05 {
+            return Err(format!("Edge {ei} has no length"));
         }
         if total_len > 6_553.5 {
             return Err(format!(
