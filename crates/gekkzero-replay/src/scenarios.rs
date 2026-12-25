@@ -211,6 +211,11 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
             if kind == ScenarioKind::BroadbandJammer && in_fault {
                 events.push(SensorEvent::RawGnss(RawGnssSummary {
                     mono_ns,
+                    // Jamming takes the satellites away, not the receiver's oscillator.
+                    time_nanos: mono_ns as i64,
+                    bias_unc_nanos: 15.0,
+                    drift_ns_per_s: 120.0,
+                    hw_clock_discontinuity_count: 1,
                     band_id: 0,
                     has_agc: true,
                     agc_level_db: 22.0, // -12 dB drop vs 34 dB nominal
