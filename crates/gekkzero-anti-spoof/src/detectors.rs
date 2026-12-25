@@ -350,7 +350,7 @@ impl LayerState {
         vel_enu: Vec3,
         pos_nis: f64,
         vel_nis: Option<f64>,
-        shadow_vel: Option<(Vec3, f64)>,
+        shadow_vel: Option<(Vec3, [f64; 2])>,
         is_stationary_zupt: bool,
         ctx_flags: u16,
         baro_vert_z_score: Option<f64>,
@@ -431,10 +431,10 @@ impl LayerState {
 
         // Layer 4: Bounded shadow velocity CUSUM (detects slow frog-boil carry-off ramps!)
         if fix.has_velocity {
-            if let Some((sv, s_std)) = shadow_vel {
-                let sigma = s_std.max(fix.speed_acc_mps.max(0.5) as f64);
-                let ex = (vel_enu.x - sv.x) / sigma;
-                let ey = (vel_enu.y - sv.y) / sigma;
+            if let Some((sv, [std_x, std_y])) = shadow_vel {
+                let fix_std = fix.speed_acc_mps.max(0.5) as f64;
+                let ex = (vel_enu.x - sv.x) / std_x.max(fix_std);
+                let ey = (vel_enu.y - sv.y) / std_y.max(fix_std);
                 let (_, tx) = self.vel_cusum_x.update(ex);
                 let (_, ty) = self.vel_cusum_y.update(ey);
                 if tx || ty {

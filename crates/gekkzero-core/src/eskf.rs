@@ -18,7 +18,9 @@
 //! only observe `r_x` via NHC (RFC-0001 §4.2 / M4).
 
 use crate::integrity::nis;
-use crate::math::{Mat3, Quat, Vec3, clamp, invert_spd_small, omega_ie_enu, somigliana_gravity};
+use crate::math::{
+    G_STD, Mat3, Quat, Vec3, clamp, invert_spd_small, omega_ie_enu, somigliana_gravity,
+};
 
 pub const ERR_DIM: usize = 24;
 
@@ -295,6 +297,17 @@ impl FejEskf {
             accel: libm::hypot(a.x, a.y),
             accel_std: max_horizontal_std(&self.projected_cov(&h)),
         }
+    }
+
+    /// 1σ of the horizontal acceleration that tilt and accelerometer bias cause at rest.
+    pub fn accel_std_mps2(&self) -> f64 {
+        let up = self
+            .q_np
+            .conj()
+            .to_mat3()
+            .mul_vec(Vec3::new(0.0, 0.0, G_STD));
+        self.horizontal_motion(up + self.b_a + self.tco_ba)
+            .accel_std
     }
 
     /// `H P Hᵀ`
@@ -962,6 +975,12 @@ pub fn max_horizontal_std(cov_enu: &Mat3) -> f64 {
     libm::sqrt((mean + libm::sqrt(diff * diff + b * b)).max(0.0))
 }
 
+/// States a velocity propagated from the IMU alone depends on: velocity, attitude, both biases.
+const INS_DIM: usize = IDX_BP - IDX_V;
+/// The filter's noise densities are 20-60 times those of a phone's datasheet. In simulated drives
+/// that made its tilt and bias uncertainty 4-5 times the real error; keep half of that margin.
+const TILT_STD_SCALE: f64 = 0.4;
+
 /// Bounded frozen-bias shadow propagator (`L ≤ 15 s`, RFC-0001 §5.2 M3).
 /// Prevents slow carry-off spoof ramps from silently poisoning the live ESKF's biases.
 /// Compares **velocity** (`O(L)`) instead of cubic-drifting position (`O(L³)`).
@@ -975,7 +994,15 @@ pub struct ShadowPropagator {
     b_a: Vec3,
     b_g: Vec3,
     lat_deg: f64,
-    vel_var_mps2: f64,
+    /// Acceleration uncertainty that the filter's tilt and biases caused at the last sync.
+    accel_std: f64,
+    /// Covariance and attitude at the last sync, and what the error has gone through since.
+    cov0: [[f64; INS_DIM]; INS_DIM],
+    r0: Mat3,
+    /// `∫ f dt`, `∫ R dt` and `∫ [f]_× (∫ R dt) dt` with `f` the specific force in ENU.
+    int_f: Vec3,
+    int_r: Mat3,
+    int_f_r: Mat3,
 }
 
 impl ShadowPropagator {
@@ -989,22 +1016,34 @@ impl ShadowPropagator {
             b_a: Vec3::ZERO,
             b_g: Vec3::ZERO,
             lat_deg: 25.2,
-            vel_var_mps2: 1.0,
+            accel_std: 0.0,
+            cov0: [[0.0; INS_DIM]; INS_DIM],
+            r0: Mat3::IDENTITY,
+            int_f: Vec3::ZERO,
+            int_r: Mat3::ZERO,
+            int_f_r: Mat3::ZERO,
         }
     }
 
     pub fn sync_from(&mut self, eskf: &FejEskf) {
-        self.active = true;
-        self.age_s = 0.0;
-        self.v = eskf.v;
-        self.q_np = eskf.q_np;
-        self.b_a = eskf.b_a + eskf.tco_ba;
-        self.b_g = eskf.b_g + eskf.tco_bg;
-        self.lat_deg = eskf.cfg.lat_deg;
-        self.vel_var_mps2 = (eskf.cov[IDX_V][IDX_V] + eskf.cov[IDX_V + 1][IDX_V + 1]) * 0.5 + 0.25;
+        *self = Self {
+            active: true,
+            v: eskf.v,
+            q_np: eskf.q_np,
+            b_a: eskf.b_a + eskf.tco_ba,
+            b_g: eskf.b_g + eskf.tco_bg,
+            lat_deg: eskf.cfg.lat_deg,
+            accel_std: eskf.accel_std_mps2(),
+            r0: eskf.q_np.to_mat3(),
+            ..Self::new(self.max_window_s)
+        };
+        for (i, row) in self.cov0.iter_mut().enumerate() {
+            row.copy_from_slice(&eskf.cov[IDX_V + i][IDX_V..IDX_BP]);
+        }
     }
 
-    /// See [`FejEskf::change_frame`].
+    /// See [`FejEskf::change_frame`]. The frames differ by arc minutes, too little for the
+    /// uncertainty to notice.
     pub fn change_frame(&mut self, rot: Mat3) {
         self.v = rot.mul_vec(self.v);
         self.q_np = Quat::from_mat3(rot).mul(self.q_np).normalize();
@@ -1017,20 +1056,53 @@ impl ShadowPropagator {
         let f_hat = accel_m - self.b_a;
         let omega_hat = gyro_m - self.b_g;
         let g = somigliana_gravity(self.lat_deg, 0.0);
-        let a_n = self.q_np.to_mat3().mul_vec(f_hat) + Vec3::new(0.0, 0.0, -g);
-        self.v = self.v + a_n.scale(dt);
+        let r = self.q_np.to_mat3();
+        let f_n = r.mul_vec(f_hat);
+        self.v = self.v + (f_n + Vec3::new(0.0, 0.0, -g)).scale(dt);
         self.q_np = self.q_np.mul(Quat::exp(omega_hat.scale(dt))).normalize();
         self.age_s += dt;
-        // Inflate shadow velocity variance honestly (incl. bias drift uncertainty)
-        self.vel_var_mps2 += 0.08 * dt + 0.005 * self.age_s * dt;
+        self.int_f_r = self
+            .int_f_r
+            .add_mat(f_n.skew().mul_mat(self.int_r).scale(dt));
+        self.int_f = self.int_f + f_n.scale(dt);
+        self.int_r = self.int_r.add_mat(r.scale(dt));
     }
 
     pub fn needs_refresh(&self) -> bool {
         !self.active || self.age_s >= self.max_window_s
     }
 
-    pub fn velocity_std_mps(&self) -> f64 {
-        libm::sqrt(self.vel_var_mps2.max(0.25))
+    /// Whether the filter has meanwhile levelled itself so well that a fresh start pays.
+    pub fn is_outclassed_by(&self, eskf: &FejEskf) -> bool {
+        eskf.accel_std_mps2() < 0.7 * self.accel_std
+    }
+
+    /// 1σ of the east and north velocity.
+    pub fn velocity_std_mps(&self) -> [f64; 2] {
+        // δv = δv₀ - [∫f]_× R₀ δθ₀ - ∫R δb_a + ∫[f]_×∫R δb_g
+        let by_state = [
+            self.int_f.skew().mul_mat(self.r0).scale(-TILT_STD_SCALE),
+            self.int_r.scale(-TILT_STD_SCALE),
+            self.int_f_r.scale(TILT_STD_SCALE),
+        ];
+        // Not in the covariance: vibration, and flex of car body and phone holder.
+        let unmodelled = 0.25 + 0.04 * self.age_s;
+        let mut std = [0.0; 2];
+        for (axis, std) in std.iter_mut().enumerate() {
+            let mut j = [0.0; INS_DIM];
+            j[axis] = 1.0;
+            for (k, block) in by_state.iter().enumerate() {
+                j[3 + 3 * k..6 + 3 * k].copy_from_slice(&block.0[axis]);
+            }
+            let mut var = unmodelled;
+            for (ji, row) in j.iter().zip(&self.cov0) {
+                for (jj, p) in j.iter().zip(row) {
+                    var += ji * jj * p;
+                }
+            }
+            *std = libm::sqrt(var);
+        }
+        std
     }
 }
 

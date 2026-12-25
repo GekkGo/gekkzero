@@ -20,7 +20,7 @@ use crate::baro::BaroTracker;
 use crate::calib::{ImuBias, MotionCueDetector, ThermalBiasSpline};
 use crate::history::MotionHistory;
 use crate::reorder::ReorderQueue;
-use crate::rest::RestDetector;
+use crate::rest::{RestDetector, Verdict};
 
 /// Events stamped further than this ahead of `now` come from a wrong clock.
 const MAX_FUTURE_SKEW_NS: u64 = 1_000_000_000;
@@ -28,11 +28,8 @@ const MAX_FUTURE_SKEW_NS: u64 = 1_000_000_000;
 const MAX_IMU_GAP_NS: u64 = 500_000_000;
 /// Older fixes are leftovers, such as Android's last known location.
 const MAX_FIX_AGE_NS: u64 = 10_000_000_000;
-/// Many receivers smooth the velocity, so it takes a while to settle after a stop.
-const MIN_REST_FOR_CONFLICT_S: f64 = 3.0;
-/// Until then a GNSS speed (m/s) above the limit refutes a rest. Later the car has proven to stand.
-const REST_REFUTABLE_S: f64 = 5.0;
-const REST_REFUTING_SPEED: f64 = 0.8;
+/// GNSS speed (m/s) that a standing car may show.
+const MAX_SPEED_ERROR_AT_REST: f64 = 0.8;
 /// The local tangent plane follows the vehicle once it is this far from the plane's origin.
 const RECENTRE_M: f64 = 1_000.0;
 /// Assumed when a host reports an accuracy as unavailable.
@@ -592,16 +589,18 @@ impl GekkZeroEngine {
             [0.0, 0.0, vz_sig * vz_sig],
         ]);
 
-        let refutable = self
-            .rest
-            .duration_s(g.mono_ns)
-            .is_some_and(|s| (0.5..REST_REFUTABLE_S).contains(&s));
-        if refutable
-            && g.has_velocity
-            && libm::hypot(vel_enu.x, vel_enu.y) > REST_REFUTING_SPEED.max(2.0 * v_sig_g)
-        {
-            self.rest = RestDetector::new();
-            self.eskf.widen_horizontal_velocity(1.0);
+        let mut stands = false;
+        if g.has_velocity {
+            let speed = libm::hypot(g.vel_enu_mps[0] as f64, g.vel_enu_mps[1] as f64);
+            let max_error = MAX_SPEED_ERROR_AT_REST.max(2.0 * v_sig_g);
+            match self.rest.judge_gnss_speed(g.mono_ns, speed, max_error) {
+                Verdict::Agrees => {}
+                Verdict::Refuted => {
+                    self.eskf.widen_horizontal_velocity(1.0);
+                    self.shadow.active = false;
+                }
+                Verdict::Conflict => stands = true,
+            }
         }
 
         let mut ev = match self.pending_raw_ev.take() {
@@ -732,7 +731,6 @@ impl GekkZeroEngine {
             None
         };
 
-        let resting_s = self.rest.duration_s(g.mono_ns).unwrap_or(0.0);
         self.anti_spoof.eval_gnss_fix(
             g,
             fix_enu,
@@ -740,7 +738,7 @@ impl GekkZeroEngine {
             pos_nis,
             vel_nis,
             shadow_vel,
-            resting_s >= MIN_REST_FOR_CONFLICT_S && self.rest.is_still(),
+            stands,
             self.context_flags,
             baro_z_score,
             None,
@@ -808,7 +806,9 @@ impl GekkZeroEngine {
             if let (Some((_, rh)), true) = (self.last_baro_rel_h, old_enough) {
                 self.last_gnss_alt_for_baro = Some((g.mono_ns, g.alt_ellipsoid_m, rh));
             }
-            if self.shadow.needs_refresh() {
+            let calm = self.anti_spoof.vel_cusum_x.stat() < 2.5
+                && self.anti_spoof.vel_cusum_y.stat() < 2.5;
+            if self.shadow.needs_refresh() || (calm && self.shadow.is_outclassed_by(&self.eskf)) {
                 self.shadow.sync_from(&self.eskf);
             }
         }
@@ -964,6 +964,7 @@ fn with_known_accuracies(mut g: GnssFix) -> GnssFix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gekkzero_core::types::fault_reasons;
 
     fn clean_raw(mono_ns: u64, agc: f32, cn0: f32, mad: f32) -> RawGnssSummary {
         RawGnssSummary {
@@ -1596,6 +1597,17 @@ mod tests {
         }
     }
 
+    /// While the car accelerates, the first fix finds a phone that seems to lean back by 12°.
+    #[test]
+    fn a_start_on_the_accelerator_is_not_an_attack() {
+        for accel in [-2.0, 2.0] {
+            let mut trip = Trip::new(20.0);
+            trip.drive(1.0, accel, |_| {});
+            trip.drive(5.0, accel, assert_nominal);
+            trip.drive(60.0, 0.0, assert_nominal);
+        }
+    }
+
     #[test]
     fn an_evenly_creeping_car_is_not_at_rest() {
         let mut trip = Trip::new(1.5);
@@ -1608,14 +1620,52 @@ mod tests {
 
     #[test]
     fn a_parked_car_that_is_said_to_drive_raises_the_alarm() {
+        // Too slow for the velocity gate, so that the standstill has to tell.
+        for spoofed_speed in [2.0, 3.0] {
+            let mut trip = Trip::new(0.0);
+            trip.drive(20.0, 0.0, |_| {});
+            assert_eq!(trip.eng.last_solution().nav_mode, NavMode::StationaryZupt);
+            trip.spoofed_speed = spoofed_speed;
+            let mut reasons = 0;
+            trip.drive(10.0, 0.0, |sol| reasons |= sol.active_fault_reasons);
+            let sol = trip.eng.last_solution();
+            assert_eq!(sol.integrity, IntegrityState::ConfirmedSpoof);
+            assert!(reasons & fault_reasons::ZUPT_GNSS_CONFLICT != 0);
+            assert!(sol.vel_enu_mps[0].abs() < 0.1, "{sol:?}");
+        }
+    }
+
+    /// 0.12 m/s² is hard to tell from a car that sits a little askew.
+    #[test]
+    fn a_very_gentle_pull_away_is_noticed_in_the_end() {
         let mut trip = Trip::new(0.0);
         trip.drive(20.0, 0.0, |_| {});
-        assert_eq!(trip.eng.last_solution().nav_mode, NavMode::StationaryZupt);
-        trip.spoofed_speed = 3.0;
-        trip.drive(10.0, 0.0, |_| {});
-        let sol = trip.eng.last_solution();
-        assert_eq!(sol.integrity, IntegrityState::ConfirmedSpoof);
-        assert!(sol.vel_enu_mps[0].abs() < 0.1, "{sol:?}");
+        trip.drive(60.0, 0.12, assert_nominal);
+        let error = trip.speed_error(trip.eng.last_solution());
+        assert!(error.abs() < 0.4, "{error}");
+    }
+
+    /// 1°/s, a cheap gyro that nobody calibrated.
+    #[test]
+    fn a_gyro_bias_does_not_hide_a_standstill() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        for k in 0..2_000u64 {
+            let t = T0 + k * TICK;
+            let mut imu = level_imu(t);
+            imu.gyro_rad_s = [0.0, 0.0, 0.0175];
+            eng.push_event(SensorEvent::Imu(imu));
+            if k % 100 == 0 {
+                let mut fix = east_fix(t, 0.0);
+                fix.vel_enu_mps = [0.0; 3];
+                eng.push_event(SensorEvent::Gnss(fix));
+            }
+            eng.step(t);
+        }
+        let yaw = eng.last_solution().yaw_enu_rad;
+        assert_eq!(eng.last_solution().nav_mode, NavMode::StationaryZupt);
+        let bias = eng.eskf.b_g + eng.eskf.tco_bg;
+        assert!((bias.z - 0.0175).abs() < 0.001, "{bias:?}");
+        assert!(yaw.abs() < 0.1, "{yaw}");
     }
 
     /// Without a velocity in the first fix the car may do 70 km/h although all is quiet.

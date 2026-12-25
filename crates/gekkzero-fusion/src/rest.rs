@@ -15,6 +15,11 @@ const LEAVE_GAIN: f64 = 0.15;
 /// tilt the car.
 const GAIN_FADE_S: f64 = 5.0;
 const REFERENCE_FOLLOW_S: f64 = 10.0;
+/// A GNSS speed (m/s) that agrees with a rest, and for how long it must agree to prove it.
+const AGREEING_SPEED: f64 = 0.3;
+const PROOF_S: f64 = 2.0;
+/// Many receivers smooth the velocity, so it takes a while to settle after a stop.
+const MIN_DISPUTE_S: f64 = 3.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RestDetector {
@@ -23,6 +28,19 @@ pub struct RestDetector {
     /// Mean specific force (phone frame) of the steady period.
     reference: Vec3,
     gain: Vec3,
+    /// Since when GNSS agrees.
+    agreed_ns: Option<u64>,
+    proven: bool,
+}
+
+/// What a GNSS speed means for a rest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Agrees,
+    /// The car rolls so evenly that it seemed to rest.
+    Refuted,
+    /// The car certainly stands, so the speed is false.
+    Conflict,
 }
 
 impl Default for RestDetector {
@@ -38,6 +56,8 @@ impl RestDetector {
             steady_s: 0.0,
             reference: Vec3::ZERO,
             gain: Vec3::ZERO,
+            agreed_ns: None,
+            proven: false,
         }
     }
 
@@ -79,11 +99,27 @@ impl RestDetector {
         self.is_resting() && self.gain.norm() < PAUSE_GAIN
     }
 
-    /// Seconds from the start of the rest until `mono_ns`; `None` while moving, or if the rest
-    /// began after `mono_ns`.
-    pub fn duration_s(&self, mono_ns: u64) -> Option<f64> {
-        let since = self.since_ns?;
-        (mono_ns >= since).then(|| (mono_ns - since) as f64 * 1e-9)
+    /// Compare a rest with a GNSS speed measured at `mono_ns`. A higher speed than `max_error`
+    /// refutes it, unless GNSS itself has agreed before.
+    pub fn judge_gnss_speed(&mut self, mono_ns: u64, speed: f64, max_error: f64) -> Verdict {
+        let Some(since) = self.since_ns else {
+            return Verdict::Agrees;
+        };
+        let rested_s = mono_ns.saturating_sub(since) as f64 * 1e-9;
+        if speed <= AGREEING_SPEED {
+            let agreed = *self.agreed_ns.get_or_insert(mono_ns);
+            self.proven |= mono_ns.saturating_sub(agreed) as f64 * 1e-9 >= PROOF_S;
+        } else if speed > max_error && self.proven {
+            if rested_s >= MIN_DISPUTE_S && self.is_still() {
+                return Verdict::Conflict;
+            }
+        } else if speed > max_error && rested_s >= 0.5 {
+            *self = Self::new();
+            return Verdict::Refuted;
+        } else {
+            self.agreed_ns = None;
+        }
+        Verdict::Agrees
     }
 }
 
