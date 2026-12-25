@@ -18,5 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 gekkzero-core.workspace = true
-gekkzero-fusion.workspace = true
 gekkzero-replay.workspace = true
+
+[dev-dependencies]
+gekkzero-fusion.workspace = true
