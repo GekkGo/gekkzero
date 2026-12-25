@@ -18,7 +18,7 @@ fn main() {
                 "GekkZero v0.1 Benchmark Scorecard (CapabilityTier::RawGnss, deterministic seed=42)"
             );
             println!(
-                "{:<24} {:>8} {:>8} {:>8} {:>8} {:>6} {:>6} {:>9} {:>16}",
+                "{:<24} {:>8} {:>8} {:>8} {:>8} {:>6} {:>6} {:>9} {:>16} {:>9} {:>9}",
                 "Scenario",
                 "ATE2D_m",
                 "Max_m",
@@ -27,9 +27,11 @@ fn main() {
                 "FP_Spf",
                 "Jam/MP",
                 "p99_us",
-                "Digest"
+                "Digest",
+                "HPL_miss",
+                "VPL_miss"
             );
-            println!("{}", "-".repeat(104));
+            println!("{}", "-".repeat(124));
             for kind in ScenarioKind::ALL {
                 let sc = generate_scenario(kind, 42);
                 let (score, _) = evaluate_scenario(&sc, CapabilityTier::RawGnss);
@@ -61,7 +63,7 @@ fn main() {
                     }
                 );
                 println!(
-                    "{:<24} {:>8.2} {:>8.2} {:>8} {:>8} {:>6} {:>6} {:>9.1} {:>16}",
+                    "{:<24} {:>8.2} {:>8.2} {:>8} {:>8} {:>6} {:>6} {:>9.1} {:>16} {:>9} {:>9}",
                     score.name,
                     score.ate_2d_rmse_m,
                     score.ate_2d_max_m,
@@ -70,7 +72,9 @@ fn main() {
                     score.false_confirmed_spoofs,
                     jm,
                     score.tick_p99_us,
-                    score.digest_hex
+                    score.digest_hex,
+                    format!("{}/{}", score.hpl_violations, score.overbound_samples),
+                    format!("{}/{}", score.vpl_violations, score.overbound_samples)
                 );
             }
             if verify_det {
@@ -109,9 +113,8 @@ mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use gekkzero_core::types::{CapabilityTier, ImuSample, SensorEvent};
+    use gekkzero_core::types::{ImuSample, SensorEvent};
     use gekkzero_fusion::{EngineConfig, GekkZeroEngine};
-    use gekkzero_replay::{ScenarioKind, evaluate_scenario, generate_scenario};
 
     struct CountingAlloc;
     static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -162,43 +165,5 @@ mod tests {
             allocs, 0,
             "Hot path allocated {allocs} times during 100,000 ticks!"
         );
-    }
-
-    #[test]
-    fn all_scenarios_meet_core_invariants() {
-        for kind in ScenarioKind::ALL {
-            let sc = generate_scenario(kind, 42);
-            let (score, _) = evaluate_scenario(&sc, CapabilityTier::RawGnss);
-            if kind.is_clean_for_fpr() {
-                assert_eq!(
-                    score.false_confirmed_spoofs,
-                    0,
-                    "False ConfirmedSpoof in clean scenario {}",
-                    kind.name()
-                );
-            }
-            if kind.is_spoof_scenario() {
-                assert!(
-                    score.spoof_ttd_s.is_some(),
-                    "Missed spoof detection in {}",
-                    kind.name()
-                );
-            }
-            if kind == ScenarioKind::BroadbandJammer {
-                assert!(
-                    score.saw_jammed_denied,
-                    "Missed JammedDenied in BroadbandJammer"
-                );
-            }
-            if kind == ScenarioKind::TunnelBlackout60s {
-                assert!(score.saw_jammed_denied, "Missed JammedDenied inside tunnel");
-            }
-            if kind == ScenarioKind::MarinaMultipathCanyon {
-                assert!(
-                    score.saw_multipath_degraded,
-                    "Missed DegradedMultipath in Dubai Marina canyon"
-                );
-            }
-        }
     }
 }

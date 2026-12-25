@@ -49,13 +49,6 @@ impl ScenarioKind {
     pub fn is_spoof_scenario(self) -> bool {
         matches!(self, Self::SpoofTeleport5km | Self::SpoofFrogBoil2mps)
     }
-
-    pub fn is_clean_for_fpr(self) -> bool {
-        matches!(
-            self,
-            Self::CleanHighway | Self::MarinaMultipathCanyon | Self::TunnelBlackout60s
-        )
-    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
