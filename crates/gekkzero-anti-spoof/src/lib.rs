@@ -7,7 +7,5 @@
 pub mod detectors;
 pub mod fsm;
 
-pub use detectors::{
-    AntiSpoofConfig, DetectorEvidence, LayerState, RfRegion, classify_rf_2d,
-};
+pub use detectors::{AntiSpoofConfig, DetectorEvidence, LayerState, RfRegion, classify_rf_2d};
 pub use fsm::{RecoveryConfig, TrustAction, TrustFsm};

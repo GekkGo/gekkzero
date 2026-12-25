@@ -1,0 +1,16 @@
+[package]
+name = "gekkzero-ffi"
+description = "Stable C ABI (#[repr(C)], zero-panic boundary) exposing GekkZero to Swift, Kotlin, Python, C/C++, and ROS 2."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+gekkzero-core.workspace = true
+gekkzero-fusion.workspace = true

@@ -14,10 +14,20 @@ fn main() {
     match cmd {
         "bench" => {
             let verify_det = args.iter().any(|a| a == "--verify-determinism");
-            println!("GekkZero v0.1 Benchmark Scorecard (CapabilityTier::RawGnss, deterministic seed=42)");
+            println!(
+                "GekkZero v0.1 Benchmark Scorecard (CapabilityTier::RawGnss, deterministic seed=42)"
+            );
             println!(
                 "{:<24} {:>8} {:>8} {:>8} {:>8} {:>6} {:>6} {:>9} {:>16}",
-                "Scenario", "ATE2D_m", "Max_m", "Exit_m", "TTD_s", "FP_Spf", "Jam/MP", "p99_us", "Digest"
+                "Scenario",
+                "ATE2D_m",
+                "Max_m",
+                "Exit_m",
+                "TTD_s",
+                "FP_Spf",
+                "Jam/MP",
+                "p99_us",
+                "Digest"
             );
             println!("{}", "-".repeat(104));
             for kind in ScenarioKind::ALL {
@@ -27,7 +37,8 @@ fn main() {
                     let sc2 = generate_scenario(kind, 42);
                     let (score2, _) = evaluate_scenario(&sc2, CapabilityTier::RawGnss);
                     assert_eq!(
-                        score.digest_hex, score2.digest_hex,
+                        score.digest_hex,
+                        score2.digest_hex,
                         "Non-determinism detected in {}!",
                         kind.name()
                     );
@@ -43,7 +54,11 @@ fn main() {
                 let jm = format!(
                     "{}/{}",
                     if score.saw_jammed_denied { "J" } else { "-" },
-                    if score.saw_multipath_degraded { "M" } else { "-" }
+                    if score.saw_multipath_degraded {
+                        "M"
+                    } else {
+                        "-"
+                    }
                 );
                 println!(
                     "{:<24} {:>8.2} {:>8.2} {:>8} {:>8} {:>6} {:>6} {:>9.1} {:>16}",
@@ -73,12 +88,17 @@ fn main() {
             println!("Wrote {n} MCAP events to {out}");
         }
         "inspect-mcap" => {
-            let path = args.get(2).map(String::as_str).unwrap_or("gekkzero_tunnel_demo.mcap");
+            let path = args
+                .get(2)
+                .map(String::as_str)
+                .unwrap_or("gekkzero_tunnel_demo.mcap");
             let evs = read_scenario_mcap(Path::new(path)).expect("read MCAP failed");
             println!("Read {} events from {path}", evs.len());
         }
         _ => {
-            eprintln!("Usage: gekkzero <bench [--verify-determinism] | record-mcap --out FILE | inspect-mcap FILE>");
+            eprintln!(
+                "Usage: gekkzero <bench [--verify-determinism] | record-mcap --out FILE | inspect-mcap FILE>"
+            );
             std::process::exit(2);
         }
     }
@@ -138,7 +158,10 @@ mod tests {
 
         TRACK_THIS_THREAD.with(|c| c.set(false));
         let allocs = ALLOC_COUNT.load(Ordering::SeqCst);
-        assert_eq!(allocs, 0, "Hot path allocated {allocs} times during 100,000 ticks!");
+        assert_eq!(
+            allocs, 0,
+            "Hot path allocated {allocs} times during 100,000 ticks!"
+        );
     }
 
     #[test]
@@ -148,7 +171,8 @@ mod tests {
             let (score, _) = evaluate_scenario(&sc, CapabilityTier::RawGnss);
             if kind.is_clean_for_fpr() {
                 assert_eq!(
-                    score.false_confirmed_spoofs, 0,
+                    score.false_confirmed_spoofs,
+                    0,
                     "False ConfirmedSpoof in clean scenario {}",
                     kind.name()
                 );
@@ -161,7 +185,10 @@ mod tests {
                 );
             }
             if kind == ScenarioKind::BroadbandJammer {
-                assert!(score.saw_jammed_denied, "Missed JammedDenied in BroadbandJammer");
+                assert!(
+                    score.saw_jammed_denied,
+                    "Missed JammedDenied in BroadbandJammer"
+                );
             }
             if kind == ScenarioKind::TunnelBlackout60s {
                 assert!(score.saw_jammed_denied, "Missed JammedDenied inside tunnel");

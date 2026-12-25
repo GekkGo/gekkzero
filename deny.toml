@@ -1,4 +1,4 @@
-# GekkZero — `GekkGo/gekkzero` license & advisory policy (`cargo-deny`)
+# GekkZero — `GekkGo/gekkzero` license, source & advisory policy (`cargo-deny`)
 # Enforces pure Apache-2.0 / MIT inside all engine & binding crates.
 # ODbL road-graph packs (.ggtile) live in physically separate archives.
 
@@ -14,6 +14,10 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
 
 [bans]
 multiple-versions = "warn"

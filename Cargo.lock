@@ -176,6 +176,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gekkzero-ffi"
+version = "0.1.0"
+dependencies = [
+ "gekkzero-core",
+ "gekkzero-fusion",
+]
+
+[[package]]
 name = "gekkzero-fusion"
 version = "0.1.0"
 dependencies = [
@@ -188,6 +196,14 @@ dependencies = [
 name = "gekkzero-graph"
 version = "0.1.0"
 dependencies = [
+ "libm",
+]
+
+[[package]]
+name = "gekkzero-graphc"
+version = "0.1.0"
+dependencies = [
+ "gekkzero-graph",
  "libm",
 ]
 

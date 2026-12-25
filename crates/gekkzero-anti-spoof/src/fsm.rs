@@ -1,5 +1,6 @@
-//! Outage-aware Trust FSM with hysteresis, exponential post-spoof backoff,
-//! baseline-freezing discipline, and tunnel-exit re-acquisition (fixes C3!).
+//! Outage-aware Trust FSM with hysteresis, preserved exponential post-spoof backoff
+//! across jams/outages, baseline-freezing discipline, and single-fix tunnel-exit gate
+//! suppression (fixes Positioning Audit #5a, #5b, #5d!).
 
 use gekkzero_core::types::IntegrityState;
 
@@ -7,26 +8,21 @@ use crate::detectors::DetectorEvidence;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RecoveryConfig {
-    /// Post-tunnel / post-jam clean dwell (ns).
     pub tunnel_dwell_ns: u64,
-    /// Initial post-spoof recovery dwell (ns); doubles on flapping up to max.
     pub spoof_base_dwell_ns: u64,
     pub spoof_max_dwell_ns: u64,
-    /// GNSS outage timeout before entering `JammedDenied` (ns).
     pub outage_timeout_ns: u64,
-    /// Required consecutive suspicious epochs to promote `SuspectSpoof -> ConfirmedSpoof`.
     pub confirm_epochs: u8,
-    /// Clean consecutive epochs to leave `DegradedMultipath -> Nominal`.
     pub multipath_clear_epochs: u8,
 }
 
 impl Default for RecoveryConfig {
     fn default() -> Self {
         Self {
-            tunnel_dwell_ns: 6_000_000_000,      // 6 s
-            spoof_base_dwell_ns: 15_000_000_000, // 15 s
-            spoof_max_dwell_ns: 120_000_000_000, // 120 s cap
-            outage_timeout_ns: 2_000_000_000,    // 2 s
+            tunnel_dwell_ns: 6_000_000_000,
+            spoof_base_dwell_ns: 15_000_000_000,
+            spoof_max_dwell_ns: 120_000_000_000,
+            outage_timeout_ns: 2_000_000_000,
             confirm_epochs: 3,
             multipath_clear_epochs: 6,
         }
@@ -36,15 +32,10 @@ impl Default for RecoveryConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrustAction {
     pub state: IntegrityState,
-    /// Should the ESKF apply GNSS position updates?
     pub accept_gnss_pos: bool,
-    /// Should the ESKF apply GNSS velocity/Doppler updates?
     pub accept_gnss_vel: bool,
-    /// Should AGC/`C/N0`/TCO baselines adapt? (`true` ONLY in `Nominal`!)
     pub adapt_baselines: bool,
-    /// Suppress single-epoch raw `p` NIS gate (tunnel exit re-acquisition — fixes C3!).
     pub suppress_raw_pos_gate: bool,
-    /// Re-anchor position cleanly on promotion out of `RecoveryAcquisition`.
     pub promote_reanchor: bool,
 }
 
@@ -58,6 +49,9 @@ pub struct TrustFsm {
     recovery_start_ns: u64,
     from_spoof_recovery: bool,
     spoof_backoff_level: u8,
+    osnma_verified_streak: u8,
+    /// Suppress raw `p` NIS & `TELEPORT_VELOCITY` ONLY on the first fix exiting an outage.
+    suppress_next_pos_gate: bool,
     pub last_fault_reasons: u64,
 }
 
@@ -72,6 +66,8 @@ impl TrustFsm {
             recovery_start_ns: 0,
             from_spoof_recovery: false,
             spoof_backoff_level: 0,
+            osnma_verified_streak: 0,
+            suppress_next_pos_gate: false,
             last_fault_reasons: 0,
         }
     }
@@ -81,7 +77,6 @@ impl TrustFsm {
         self.last_gnss_ns = mono_ns;
     }
 
-    /// Check GNSS timeout on every 100 Hz IMU tick (detects tunnels & broadband jamming).
     pub fn on_tick(&mut self, now_ns: u64) -> TrustAction {
         if self.state != IntegrityState::Uninit
             && self.state != IntegrityState::ConfirmedSpoof
@@ -89,30 +84,41 @@ impl TrustFsm {
             && now_ns.saturating_sub(self.last_gnss_ns) > self.cfg.outage_timeout_ns
             && self.state != IntegrityState::JammedDenied
         {
+            // Preserve `from_spoof_recovery` and `spoof_backoff_level` across outages (fixes #5a)!
             self.state = IntegrityState::JammedDenied;
             self.clear_streak = 0;
+            self.suppress_next_pos_gate = !self.from_spoof_recovery;
         }
         self.current_action(false)
     }
 
-    /// Advance the Trust FSM on each GNSS fix + fused Layer 0–6 evidence.
     pub fn on_gnss_evidence(&mut self, mono_ns: u64, ev: &DetectorEvidence) -> TrustAction {
         self.last_gnss_ns = mono_ns;
         self.last_fault_reasons = ev.fault_reasons;
         let mut promote_reanchor = false;
+        let n_layers = ev.independent_layers_tripped();
+
+        // Consuming the single-fix post-outage gate suppression flag (fixes #5d).
+        let suppressed_this_fix = self.suppress_next_pos_gate;
+        self.suppress_next_pos_gate = false;
 
         if self.state == IntegrityState::Uninit {
             if ev.hard_veto {
                 self.state = IntegrityState::ConfirmedSpoof;
                 self.from_spoof_recovery = true;
+            } else if ev.jamming_detected || ev.gnss_outage_no_agc {
+                self.state = IntegrityState::JammedDenied;
             } else {
                 self.state = IntegrityState::Nominal;
             }
             return self.current_action(false);
         }
 
-        // Hard veto jumps straight to ConfirmedSpoof from any state.
+        // Hard veto escalates immediately (and bumps backoff if flapping in RecoveryAcquisition!).
         if ev.hard_veto {
+            if self.state == IntegrityState::RecoveryAcquisition && self.from_spoof_recovery {
+                self.spoof_backoff_level = self.spoof_backoff_level.saturating_add(1).min(3);
+            }
             self.state = IntegrityState::ConfirmedSpoof;
             self.from_spoof_recovery = true;
             self.suspect_streak = self.cfg.confirm_epochs;
@@ -121,10 +127,11 @@ impl TrustFsm {
             return self.current_action(false);
         }
 
-        // Pure jamming routes to JammedDenied (unless already in ConfirmedSpoof).
-        if ev.jamming_detected && ev.independent_layers_tripped == 0 {
+        if (ev.jamming_detected || ev.gnss_outage_no_agc) && n_layers == 0 {
             if self.state != IntegrityState::ConfirmedSpoof {
+                // Keep `from_spoof_recovery` sticky so a 1 s jam can never erase spoof backoff!
                 self.state = IntegrityState::JammedDenied;
+                self.suppress_next_pos_gate = !self.from_spoof_recovery;
             }
             self.clear_streak = 0;
             return self.current_action(false);
@@ -133,7 +140,7 @@ impl TrustFsm {
         match self.state {
             IntegrityState::Uninit => {}
             IntegrityState::Nominal => {
-                if ev.independent_layers_tripped >= 1 {
+                if n_layers >= 1 {
                     self.state = IntegrityState::SuspectSpoof;
                     self.suspect_streak = 1;
                     self.clear_streak = 0;
@@ -143,7 +150,7 @@ impl TrustFsm {
                 }
             }
             IntegrityState::DegradedMultipath => {
-                if ev.independent_layers_tripped >= 1 {
+                if n_layers >= 1 {
                     self.state = IntegrityState::SuspectSpoof;
                     self.suspect_streak = 1;
                     self.clear_streak = 0;
@@ -158,22 +165,21 @@ impl TrustFsm {
                 }
             }
             IntegrityState::JammedDenied => {
-                // C3 fix: NEVER jump directly to Nominal or ConfirmedSpoof on a raw post-tunnel fix!
+                // Preserve `from_spoof_recovery` across jams/outages!
                 self.state = IntegrityState::RecoveryAcquisition;
-                self.from_spoof_recovery = false;
                 self.recovery_start_ns = mono_ns;
                 self.clear_streak = 0;
+                self.suppress_next_pos_gate = false;
             }
             IntegrityState::SuspectSpoof => {
-                if ev.independent_layers_tripped >= 2 {
+                if n_layers >= 2 {
                     self.suspect_streak = self.suspect_streak.saturating_add(1);
                     if self.suspect_streak >= self.cfg.confirm_epochs {
                         self.state = IntegrityState::ConfirmedSpoof;
                         self.from_spoof_recovery = true;
-                        self.spoof_backoff_level = self.spoof_backoff_level.min(3);
                         self.recovery_start_ns = 0;
                     }
-                } else if ev.independent_layers_tripped == 1 {
+                } else if n_layers == 1 {
                     self.suspect_streak = self.suspect_streak.saturating_add(1);
                     if self.suspect_streak >= self.cfg.confirm_epochs.saturating_add(2) {
                         self.state = IntegrityState::ConfirmedSpoof;
@@ -184,7 +190,6 @@ impl TrustFsm {
                     self.clear_streak = self.clear_streak.saturating_add(1);
                     if self.clear_streak >= 4 {
                         self.state = IntegrityState::RecoveryAcquisition;
-                        self.from_spoof_recovery = false;
                         self.recovery_start_ns = mono_ns;
                         self.suspect_streak = 0;
                         self.clear_streak = 0;
@@ -192,7 +197,7 @@ impl TrustFsm {
                 }
             }
             IntegrityState::ConfirmedSpoof => {
-                if ev.independent_layers_tripped == 0 && !ev.jamming_detected {
+                if n_layers == 0 && !ev.jamming_detected && !ev.multipath_detected {
                     self.clear_streak = self.clear_streak.saturating_add(1);
                     if self.clear_streak >= 3 {
                         self.state = IntegrityState::RecoveryAcquisition;
@@ -205,9 +210,10 @@ impl TrustFsm {
                 }
             }
             IntegrityState::RecoveryAcquisition => {
-                if ev.independent_layers_tripped >= 1 {
+                if n_layers >= 1 {
                     if self.from_spoof_recovery {
-                        self.spoof_backoff_level = self.spoof_backoff_level.saturating_add(1).min(3);
+                        self.spoof_backoff_level =
+                            self.spoof_backoff_level.saturating_add(1).min(3);
                         self.state = IntegrityState::ConfirmedSpoof;
                     } else {
                         self.state = IntegrityState::SuspectSpoof;
@@ -216,25 +222,44 @@ impl TrustFsm {
                     self.clear_streak = 0;
                     self.recovery_start_ns = 0;
                 } else {
-                    let required = if self.from_spoof_recovery {
-                        (self.cfg.spoof_base_dwell_ns << self.spoof_backoff_level)
-                            .min(self.cfg.spoof_max_dwell_ns)
+                    if ev.osnma_verified {
+                        self.osnma_verified_streak = self.osnma_verified_streak.saturating_add(1);
                     } else {
-                        self.cfg.tunnel_dwell_ns
-                    };
-                    if mono_ns.saturating_sub(self.recovery_start_ns) >= required {
-                        self.state = IntegrityState::Nominal;
-                        self.from_spoof_recovery = false;
-                        self.spoof_backoff_level = 0;
-                        self.suspect_streak = 0;
-                        self.clear_streak = 0;
-                        promote_reanchor = true;
+                        self.osnma_verified_streak = 0;
+                    }
+                    if !ev.multipath_detected {
+                        let required = if self.from_spoof_recovery {
+                            let base = (self.cfg.spoof_base_dwell_ns << self.spoof_backoff_level)
+                                .min(self.cfg.spoof_max_dwell_ns);
+                            // Sustained Galileo OSNMA cryptographic pass may shorten dwell down to 6 s.
+                            if self.osnma_verified_streak >= 3 {
+                                base.min(self.cfg.tunnel_dwell_ns)
+                            } else {
+                                base
+                            }
+                        } else {
+                            self.cfg.tunnel_dwell_ns
+                        };
+                        if mono_ns.saturating_sub(self.recovery_start_ns) >= required {
+                            self.state = IntegrityState::Nominal;
+                            self.from_spoof_recovery = false;
+                            self.spoof_backoff_level = 0;
+                            self.osnma_verified_streak = 0;
+                            self.suspect_streak = 0;
+                            self.clear_streak = 0;
+                            promote_reanchor = true;
+                        }
+                    } else {
+                        // Hold promotion until multipath clears.
+                        self.recovery_start_ns = mono_ns;
                     }
                 }
             }
         }
 
-        self.current_action(promote_reanchor)
+        let mut act = self.current_action(promote_reanchor);
+        act.suppress_raw_pos_gate = act.suppress_raw_pos_gate || suppressed_this_fix;
+        act
     }
 
     pub fn current_action(&self, promote_reanchor: bool) -> TrustAction {
@@ -257,7 +282,7 @@ impl TrustFsm {
             },
             IntegrityState::DegradedMultipath => TrustAction {
                 state: self.state,
-                accept_gnss_pos: true, // caller inflates anisotropic R_k!
+                accept_gnss_pos: true,
                 accept_gnss_vel: true,
                 adapt_baselines: false,
                 suppress_raw_pos_gate: false,
@@ -268,18 +293,10 @@ impl TrustFsm {
                 accept_gnss_pos: false,
                 accept_gnss_vel: false,
                 adapt_baselines: false,
-                suppress_raw_pos_gate: true,
+                suppress_raw_pos_gate: self.suppress_next_pos_gate,
                 promote_reanchor: false,
             },
-            IntegrityState::SuspectSpoof => TrustAction {
-                state: self.state,
-                accept_gnss_pos: false,
-                accept_gnss_vel: false,
-                adapt_baselines: false,
-                suppress_raw_pos_gate: false,
-                promote_reanchor: false,
-            },
-            IntegrityState::ConfirmedSpoof => TrustAction {
+            IntegrityState::SuspectSpoof | IntegrityState::ConfirmedSpoof => TrustAction {
                 state: self.state,
                 accept_gnss_pos: false,
                 accept_gnss_vel: false,
@@ -289,12 +306,26 @@ impl TrustFsm {
             },
             IntegrityState::RecoveryAcquisition => TrustAction {
                 state: self.state,
-                accept_gnss_pos: false, // quarantined until burn-in clears!
-                accept_gnss_vel: true,  // velocity validates post-tunnel direction safely
+                accept_gnss_pos: false,
+                accept_gnss_vel: true,
                 adapt_baselines: false,
-                suppress_raw_pos_gate: !self.from_spoof_recovery,
+                suppress_raw_pos_gate: self.suppress_next_pos_gate,
                 promote_reanchor,
             },
         }
+    }
+
+    /// Suppress `TELEPORT_VELOCITY` ONLY on the very first fix exiting a non-spoof outage.
+    #[inline]
+    pub fn should_suppress_raw_pos_gate(&self) -> bool {
+        self.suppress_next_pos_gate
+    }
+
+    /// Suppress raw `pos_nis` against the drifted pre-tunnel `eskf.p` while dwelling in
+    /// non-spoof `RecoveryAcquisition` (caller checks incremental `Δp_GNSS vs Δp_INS` instead!).
+    #[inline]
+    pub fn should_suppress_pos_nis_for_recovery(&self) -> bool {
+        self.suppress_next_pos_gate
+            || (self.state == IntegrityState::RecoveryAcquisition && !self.from_spoof_recovery)
     }
 }

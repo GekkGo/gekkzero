@@ -5,8 +5,8 @@ use gekkzero_anti_spoof::{
     AntiSpoofConfig, DetectorEvidence, LayerState, RecoveryConfig, TrustFsm,
 };
 use gekkzero_core::eskf::{EskfConfig, FejEskf, ShadowPropagator};
-use gekkzero_core::integrity::chi2_threshold;
 use gekkzero_core::integrity::Chi2Alpha;
+use gekkzero_core::integrity::chi2_threshold;
 use gekkzero_core::math::{
     EnuOrigin, Mat3, Quat, Vec3, approx_geoid_undulation_m, yaw_enu_to_bearing_true_deg,
 };
@@ -66,9 +66,14 @@ pub struct GekkZeroEngine {
     last_imu_ns: u64,
     last_gyro: Vec3,
     last_accel: Vec3,
-    last_baro_rel_h: Option<(f64, f64, f64)>,
-    last_gnss_z_for_baro: Option<(u64, f64)>,
-    pending_raw_ev: Option<DetectorEvidence>,
+    last_baro_rel_h: Option<(u64, f64, f64, f64)>, // (mono_ns, rel_h, z_ref, v_rate)
+    last_gnss_z_for_baro: Option<(u64, f64, f64)>, // (mono_ns, gnss_z, baro_rel_h_at_gnss)
+    last_nhc_ns: u64,
+    pending_raw_ev: Option<(u64, DetectorEvidence)>,
+    pending_continuity_break: bool,
+    recovery_prev_pair: Option<(u64, Vec3, Vec3)>, // (mono_ns, meas_enu, eskf_p_post_vel)
+    recovery_start_meas: Option<Vec3>,
+    recovery_accum_ins_xy: [f64; 2],
     last_anchor: Option<CoarseAnchor>,
     last_solution: PositionSolution,
     thermal_state: ThermalState,
@@ -94,7 +99,12 @@ impl GekkZeroEngine {
             last_accel: Vec3::new(0.0, 0.0, 9.7897),
             last_baro_rel_h: None,
             last_gnss_z_for_baro: None,
+            last_nhc_ns: 0,
             pending_raw_ev: None,
+            pending_continuity_break: false,
+            recovery_prev_pair: None,
+            recovery_start_meas: None,
+            recovery_accum_ins_xy: [0.0; 2],
             last_anchor: None,
             last_solution: PositionSolution::default(),
             thermal_state: ThermalState::Nominal,
@@ -133,7 +143,12 @@ impl GekkZeroEngine {
             self.process_event(ev);
         }
         self.fsm.on_tick(now_mono_ns);
-        self.build_solution(now_mono_ns, false)
+        if self.fsm.state == IntegrityState::JammedDenied {
+            self.anti_spoof.decay_outage(0.01);
+        }
+        let cb = self.pending_continuity_break;
+        self.pending_continuity_break = false;
+        self.build_solution(now_mono_ns, cb)
     }
 
     /// Immediately flush every buffered event (used by deterministic batch replays).
@@ -142,7 +157,9 @@ impl GekkZeroEngine {
             self.process_event(ev);
         }
         self.fsm.on_tick(now_mono_ns);
-        self.build_solution(now_mono_ns, false)
+        let cb = self.pending_continuity_break;
+        self.pending_continuity_break = false;
+        self.build_solution(now_mono_ns, cb)
     }
 
     fn process_event(&mut self, ev: SensorEvent) {
@@ -169,17 +186,27 @@ impl GekkZeroEngine {
         self.last_accel = accel;
         self.last_gyro = gyro;
 
-        // Live die-temp compensation lookup
-        let (tco_ba, tco_bg) = self.thermal_spline.lookup(s.die_temp_c);
-        self.eskf.tco_ba = tco_ba;
-        self.eskf.tco_bg = tco_bg;
+        // Atomic die-temp compensation transfer: keep `b + tco` strictly invariant across bins!
+        let (new_tco_ba, new_tco_bg) = self.thermal_spline.lookup(s.die_temp_c);
+        let d_ba = new_tco_ba - self.eskf.tco_ba;
+        let d_bg = new_tco_bg - self.eskf.tco_bg;
+        if self.eskf.initialized {
+            self.eskf.b_a = self.eskf.b_a - d_ba;
+            self.eskf.b_g = self.eskf.b_g - d_bg;
+        }
+        self.eskf.tco_ba = new_tco_ba;
+        self.eskf.tco_bg = new_tco_bg;
 
         let est_speed_mps = if self.eskf.initialized {
             self.eskf.v.norm()
         } else {
             0.0
         };
-        let (stationary_raw, rough_var) = self.motion_cue.update(s, dt.clamp(0.001, 0.2));
+        let gyro_corr = gyro - self.eskf.b_g - self.eskf.tco_bg;
+        let g_local = gekkzero_core::math::somigliana_gravity(self.cfg.eskf.lat_deg, self.eskf.p.z);
+        let (stationary_raw, rough_var) =
+            self.motion_cue
+                .update(s, gyro_corr, g_local, dt.clamp(0.001, 0.2));
         // Highway-cruise ZUPT safety gate (RFC §4.4): smooth cruise at 72+ km/h has tiny accel/gyro
         // variance! Never fire ZUPT/ZARU unless estimated speed is genuinely near standstill.
         let stationary = stationary_raw && (!self.eskf.initialized || est_speed_mps < 2.5);
@@ -207,18 +234,31 @@ impl GekkZeroEngine {
             self.eskf.update_zupt(0.04);
             self.eskf.update_zaru(gyro, 0.0015);
             if self.fsm.state == IntegrityState::Nominal && s.die_temp_c.is_finite() {
-                self.thermal_spline
-                    .observe(s.die_temp_c, self.eskf.b_a, self.eskf.b_g);
+                // Store TOTAL bias (`b + tco`), never residual `b` alone (fixes Audit #2)!
+                self.thermal_spline.observe(
+                    s.die_temp_c,
+                    self.eskf.b_a + self.eskf.tco_ba,
+                    self.eskf.b_g + self.eskf.tco_bg,
+                );
             }
-        } else if self.motion_cue.mount_mode != MountMode::HandheldDetached {
+        } else if self.motion_cue.mount_mode != MountMode::HandheldDetached
+            && s.mono_ns.saturating_sub(self.last_nhc_ns) >= 100_000_000
+        {
+            // Decimate NHC to 10 Hz (avoids 10× covariance over-tightening — Audit #11!).
+            self.last_nhc_ns = s.mono_ns;
             let scale_r = match self.motion_cue.mount_mode {
                 MountMode::RigidMount => 1.0,
                 MountMode::VibratingMount => 4.0,
                 MountMode::PocketOrBag => 8.0,
                 _ => 2.5,
             };
-            let a_lat = (accel.y - self.eskf.b_a.y).abs();
-            self.eskf.update_nhc(gyro, a_lat, rough_var, scale_r, 13.82);
+            let f_corr = accel - self.eskf.b_a - self.eskf.tco_ba;
+            let f_v = self.eskf.q_vp.to_mat3().mul_vec(f_corr);
+            // Mount-invariant vertical-shock guard (avoids deadlocking portrait phones with q_vp == I).
+            if (f_corr.norm() - g_local).abs() <= 4.0 {
+                self.eskf
+                    .update_nhc(gyro, f_v.y.abs(), rough_var, scale_r, 13.82);
+            }
         }
 
         if self.fsm.state == IntegrityState::Nominal && self.shadow.needs_refresh() {
@@ -228,7 +268,7 @@ impl GekkZeroEngine {
 
     fn handle_baro(&mut self, s: &BaroSample) {
         if let Some((rel_h, z_ref, v_rate)) = self.baro.update(s) {
-            self.last_baro_rel_h = Some((rel_h, z_ref, v_rate));
+            self.last_baro_rel_h = Some((s.mono_ns, rel_h, z_ref, v_rate));
             if self.eskf.initialized && (self.context_flags & context_flags::AIRBORNE_CABIN) == 0 {
                 let std_m = if self.fsm.state == IntegrityState::JammedDenied {
                     1.5
@@ -255,15 +295,24 @@ impl GekkZeroEngine {
     }
 
     fn handle_raw_gnss(&mut self, r: &RawGnssSummary) {
-        let mut ev = self.pending_raw_ev.unwrap_or_default();
+        // Expire stale pending raw evidence (>500 ms) so dual-band/prior epochs don't pollute.
+        let mut ev = match self.pending_raw_ev {
+            Some((ts, prev)) if r.mono_ns.saturating_sub(ts) <= 500_000_000 => prev,
+            _ => DetectorEvidence::default(),
+        };
         let adapt = self.fsm.state == IntegrityState::Nominal;
         self.anti_spoof.eval_raw_gnss(r, adapt, &mut ev);
-        // Android API 33+ contract: empty-measurement AGC jamming reports arrive with no GnssFix.
-        if r.sv_count == 0 && ev.jamming_detected {
+        // Empty-measurement AGC jamming, outage, hard veto, or L1/L2 spoof report arrives with no GnssFix.
+        if r.sv_count == 0
+            && (ev.jamming_detected
+                || ev.gnss_outage_no_agc
+                || ev.hard_veto
+                || ev.independent_layers_tripped() > 0)
+        {
             self.fsm.on_gnss_evidence(r.mono_ns, &ev);
             self.pending_raw_ev = None;
         } else {
-            self.pending_raw_ev = Some(ev);
+            self.pending_raw_ev = Some((r.mono_ns, ev));
         }
     }
 
@@ -285,8 +334,21 @@ impl GekkZeroEngine {
             }
         }
 
-        // First clean fix initializes the local ENU tangent origin & ESKF attitude
+        // First clean fix initializes the local ENU tangent origin & ESKF attitude.
+        // Never commit a permanent origin from a mock or hard-vetoed fix!
         if !self.eskf.initialized {
+            let mut ev = match self.pending_raw_ev.take() {
+                Some((ts, prev)) if g.mono_ns.saturating_sub(ts) <= 500_000_000 => prev,
+                _ => DetectorEvidence::default(),
+            };
+            if g.is_mock_or_simulated {
+                ev.hard_veto = true;
+            }
+            if ev.hard_veto {
+                self.fsm.on_gnss_evidence(g.mono_ns, &ev);
+                self.last_solution = self.build_solution(g.mono_ns, false);
+                return;
+            }
             let origin = EnuOrigin::new(g.lat_deg, g.lon_deg, g.alt_ellipsoid_m);
             self.origin = Some(origin);
             let vel = if g.has_velocity {
@@ -305,15 +367,15 @@ impl GekkZeroEngine {
             };
             let q_np = Quat::from_accel_and_yaw(self.last_accel, yaw);
             self.eskf.initialize(Vec3::ZERO, vel, q_np, Quat::IDENTITY);
-            self.baro.anchor(self.baro.last_pressure_pa(), 0.0);
+            // Only anchor baro if a real unblanked baro sample has arrived (fixes Audit #14!).
+            if self.baro.has_sample() && !self.baro.is_blanked(g.mono_ns) {
+                self.baro.anchor(self.baro.last_pressure_pa(), 0.0);
+            }
             self.shadow.sync_from(&self.eskf);
             self.fsm.notify_initialized(g.mono_ns);
-            self.last_gnss_z_for_baro = Some((g.mono_ns, 0.0));
-            let mut ev = self.pending_raw_ev.take().unwrap_or_default();
-            if g.is_mock_or_simulated {
-                ev.hard_veto = true;
-                self.fsm.on_gnss_evidence(g.mono_ns, &ev);
-            }
+            self.last_gnss_z_for_baro = self
+                .last_baro_rel_h
+                .map(|(_, rh, _, _)| (g.mono_ns, 0.0, rh));
             self.last_solution = self.build_solution(g.mono_ns, false);
             return;
         }
@@ -340,7 +402,10 @@ impl GekkZeroEngine {
             [0.0, 0.0, vz_sig * vz_sig],
         ]);
 
-        let mut ev = self.pending_raw_ev.take().unwrap_or_default();
+        let mut ev = match self.pending_raw_ev.take() {
+            Some((ts, prev)) if g.mono_ns.saturating_sub(ts) <= 500_000_000 => prev,
+            _ => DetectorEvidence::default(),
+        };
         if ev.multipath_detected {
             // Inflate R_k conservatively in urban multipath canyons
             r_pos = r_pos.scale(9.0);
@@ -353,13 +418,18 @@ impl GekkZeroEngine {
             None
         };
 
-        // Barometer vertical-rate cross-check
+        // Barometer vertical-rate cross-check over `[prev_t, g.mono_ns]` with true propagated
+        // GNSS vertical-diff uncertainty `sqrt(2*v_sig² + 1) / dt_s` (rejects stale baro > 2.0 s).
         let baro_z_score = match (self.last_baro_rel_h, self.last_gnss_z_for_baro) {
-            (Some((_, _, baro_vrate)), Some((prev_t, prev_z))) => {
+            (Some((b_ns, rel_h_now, _, _)), Some((prev_t, prev_z, prev_baro_h)))
+                if g.mono_ns.saturating_sub(b_ns) <= 2_000_000_000 =>
+            {
                 let dt_s = (g.mono_ns.saturating_sub(prev_t)) as f64 * 1e-9;
-                if dt_s > 1.0 && dt_s < 10.0 {
+                if (0.8..10.0).contains(&dt_s) {
                     let gnss_vrate = (meas_enu.z - prev_z) / dt_s;
-                    Some((gnss_vrate - baro_vrate) / 1.5)
+                    let baro_vrate = (rel_h_now - prev_baro_h) / dt_s;
+                    let sigma_vrate = libm::sqrt(2.0 * v_sig * v_sig + 1.0) / dt_s;
+                    Some((gnss_vrate - baro_vrate) / sigma_vrate.max(1.0))
                 } else {
                     None
                 }
@@ -369,7 +439,10 @@ impl GekkZeroEngine {
 
         // Coarse Cell/Wi-Fi anchor conflict (Android only)
         let anchor_conflict = if let Some(a) = self.last_anchor {
-            if g.mono_ns.saturating_sub(a.mono_ns) < 60_000_000_000 {
+            if a.radius_m.is_finite()
+                && a.radius_m >= 0.0
+                && g.mono_ns.saturating_sub(a.mono_ns) < 60_000_000_000
+            {
                 let a_enu = origin.lla_to_enu(a.lat_deg, a.lon_deg, g.alt_ellipsoid_m);
                 let dx = meas_enu.x - a_enu.x;
                 let dy = meas_enu.y - a_enu.y;
@@ -382,32 +455,82 @@ impl GekkZeroEngine {
             false
         };
 
-        let suppress_raw_p = matches!(
-            self.fsm.state,
-            IntegrityState::JammedDenied | IntegrityState::RecoveryAcquisition
-        );
-        // RFC §5.2 M3: strictly enforce shadow age cap (<= 12–15 s).
-        // Beyond max_window_s (e.g. prolonged canyon multipath), a frozen-bias shadow detects
-        // its own bias/thermal drift rather than spoofing — expire it cleanly instead of alarming!
-        if self.shadow.active && self.shadow.age_s > self.shadow.max_window_s {
+        // Bound post-outage suppression against covariance so a 1-frame jam + 5 km hijack
+        // cannot silently bypass `TELEPORT_VELOCITY` and `pos_nis` (Positioning Audit High #1!).
+        let fix1_plausible = {
+            let dx = meas_enu.x - self.eskf.p.x;
+            let dy = meas_enu.y - self.eskf.p.y;
+            let d_xy = libm::sqrt(dx * dx + dy * dy);
+            let sigma_p_2d = self.eskf.hpl_m(1.0);
+            d_xy <= 4.5 * sigma_p_2d + 3.0 * h_sig + 40.0
+        };
+        let suppress_teleport = self.fsm.should_suppress_raw_pos_gate() && fix1_plausible;
+        let suppress_pos_nis = self.fsm.should_suppress_pos_nis_for_recovery()
+            && (!self.fsm.should_suppress_raw_pos_gate() || fix1_plausible);
+        // Incremental AND cumulative displacement guard during non-spoof tunnel/jam recovery (RFC §5.3).
+        let mut next_accum_ins_xy = self.recovery_accum_ins_xy;
+        let recovery_disp_mismatch = if suppress_pos_nis && !suppress_teleport {
+            match self.recovery_prev_pair {
+                Some((prev_t, prev_g, prev_p)) => {
+                    let dt_s = (g.mono_ns.saturating_sub(prev_t)) as f64 * 1e-9;
+                    if dt_s > 0.2 && dt_s < 5.0 {
+                        let dg = meas_enu - prev_g;
+                        let dp = self.eskf.p - prev_p;
+                        next_accum_ins_xy[0] += dp.x;
+                        next_accum_ins_xy[1] += dp.y;
+                        let diff_inc = libm::sqrt(
+                            (dg.x - dp.x) * (dg.x - dp.x) + (dg.y - dp.y) * (dg.y - dp.y),
+                        );
+                        let tol_inc = 3.0 * h_sig + 2.5 * dt_s + 5.0;
+                        let cum_bad = if let Some(m0) = self.recovery_start_meas {
+                            let cgx = meas_enu.x - m0.x;
+                            let cgy = meas_enu.y - m0.y;
+                            let diff_cum = libm::sqrt(
+                                (cgx - next_accum_ins_xy[0]) * (cgx - next_accum_ins_xy[0])
+                                    + (cgy - next_accum_ins_xy[1]) * (cgy - next_accum_ins_xy[1]),
+                            );
+                            diff_cum > 4.0 * h_sig + 15.0 + 3.0 * dt_s
+                        } else {
+                            false
+                        };
+                        diff_inc > tol_inc || cum_bad
+                    } else {
+                        false
+                    }
+                }
+                None => false,
+            }
+        } else {
+            false
+        };
+        // RFC §5.2 M3: strictly enforce shadow age cap (<= 12–15 s) during clean/canyon operation.
+        // If `vel_cusum` is already elevated inside `DegradedMultipath`, hold shadow sync up to 24 s
+        // so a disguised 2 m/s carry-off cannot reset the anchor before tripping Layer 4!
+        let cusum_hot = self.fsm.state == IntegrityState::DegradedMultipath
+            && (self.anti_spoof.vel_cusum_x.stat() > 2.5
+                || self.anti_spoof.vel_cusum_y.stat() > 2.5);
+        let eff_max_window_s = if cusum_hot {
+            self.shadow.max_window_s * 2.0
+        } else {
+            self.shadow.max_window_s
+        };
+        if self.shadow.active && self.shadow.age_s > eff_max_window_s {
             if self.fsm.state == IntegrityState::DegradedMultipath {
                 self.shadow.sync_from(&self.eskf);
-                self.anti_spoof.reset_cusum();
             } else {
                 self.shadow.active = false;
             }
         }
         let shadow_vel = if self.shadow.active
             && self.shadow.age_s >= 0.5
-            && self.shadow.age_s <= self.shadow.max_window_s
+            && self.shadow.age_s <= eff_max_window_s
         {
             Some((self.shadow.v, self.shadow.velocity_std_mps()))
         } else {
             None
         };
 
-        let is_stationary_safe =
-            self.motion_cue.is_stationary() && self.eskf.v.norm() < 2.5;
+        let is_stationary_safe = self.motion_cue.is_stationary() && self.eskf.v.norm() < 2.5;
         self.anti_spoof.eval_gnss_fix(
             g,
             meas_enu,
@@ -419,7 +542,9 @@ impl GekkZeroEngine {
             baro_z_score,
             None,
             anchor_conflict,
-            suppress_raw_p,
+            suppress_teleport,
+            suppress_pos_nis,
+            recovery_disp_mismatch,
             &mut ev,
         );
         self.last_spoof_score = ev.spoof_score;
@@ -432,6 +557,12 @@ impl GekkZeroEngine {
             if drift_m > 50.0 {
                 self.eskf.reset_position(meas_enu, r_pos);
                 continuity_break = drift_m > 200.0;
+                if continuity_break {
+                    self.pending_continuity_break = true;
+                }
+            }
+            if self.baro.has_sample() && !self.baro.is_blanked(g.mono_ns) {
+                self.baro.anchor(self.baro.last_pressure_pa(), meas_enu.z);
             }
             self.shadow.sync_from(&self.eskf);
             self.anti_spoof.reset_cusum();
@@ -449,8 +580,26 @@ impl GekkZeroEngine {
                 .update_gnss_vel(vel_enu, r_vel, chi2_threshold(3, Chi2Alpha::P1e5));
         }
 
+        // Snapshot `recovery_prev_pair` AFTER `update_gnss_vel` so `P_pv` position shifts never
+        // pollute the next tick's `dp = eskf.p - prev_p` (fixes tunnel-exit false NIS_POS_GATE!).
+        if action.state == IntegrityState::RecoveryAcquisition && !ev.hard_veto {
+            if self.recovery_start_meas.is_none() {
+                self.recovery_start_meas = Some(meas_enu);
+                self.recovery_accum_ins_xy = [0.0; 2];
+            } else {
+                self.recovery_accum_ins_xy = next_accum_ins_xy;
+            }
+            self.recovery_prev_pair = Some((g.mono_ns, meas_enu, self.eskf.p));
+        } else {
+            self.recovery_prev_pair = None;
+            self.recovery_start_meas = None;
+            self.recovery_accum_ins_xy = [0.0; 2];
+        }
+
         if action.adapt_baselines {
-            self.last_gnss_z_for_baro = Some((g.mono_ns, meas_enu.z));
+            if let Some((_, rh, _, _)) = self.last_baro_rel_h {
+                self.last_gnss_z_for_baro = Some((g.mono_ns, meas_enu.z, rh));
+            }
             if self.shadow.needs_refresh() {
                 self.shadow.sync_from(&self.eskf);
             }
@@ -492,15 +641,27 @@ impl GekkZeroEngine {
         sol.bearing_true_deg = yaw_enu_to_bearing_true_deg(yaw) as f32;
         sol.yaw_std_rad = self.eskf.yaw_std_rad() as f32;
 
-        // Honest protection levels (wider on PvtOnly / degraded states; NEVER clamped!)
+        // Honest protection levels (wider on PvtOnly / multipath / degraded states; NEVER clamped!)
+        // In DegradedMultipath, real urban NLOS errors routinely exceed raw filter 3.5σ because
+        // reported h_acc_m is overconfident (RFC-0001 §5.2 Layer 3). Explicitly scale HPL/VPL and
+        // enforce a canyon floor so the protection ring genuinely overbounds true error!
         let k_sigma = match self.cfg.capability_tier {
             CapabilityTier::PvtOnly => 4.5,
             CapabilityTier::RawGnss => 3.5,
             CapabilityTier::MultiAntOrOsnma => 3.0,
         };
-        sol.hpl_m = self.eskf.hpl_m(k_sigma) as f32;
-        sol.vpl_m = self.eskf.vpl_m(k_sigma) as f32;
-        sol.hpl_is_overbound = self.cfg.capability_tier != CapabilityTier::PvtOnly;
+        let (mp_scale, mp_floor_h_m, mp_floor_v_m) = match self.fsm.state {
+            IntegrityState::DegradedMultipath => (3.5_f64, 24.0_f64, 18.0_f64),
+            IntegrityState::SuspectSpoof => (1.5, 18.0, 15.0),
+            IntegrityState::RecoveryAcquisition => (1.5, 15.0, 12.0),
+            _ => (1.0, 0.0, 0.0),
+        };
+        let raw_hpl = self.eskf.hpl_m(k_sigma) * mp_scale;
+        let raw_vpl = self.eskf.vpl_m(k_sigma) * mp_scale;
+        sol.hpl_m = raw_hpl.max(mp_floor_h_m) as f32;
+        sol.vpl_m = raw_vpl.max(mp_floor_v_m) as f32;
+        sol.hpl_is_overbound = self.cfg.capability_tier != CapabilityTier::PvtOnly
+            && self.fsm.state == IntegrityState::Nominal;
 
         sol.nav_mode = if !self.eskf.initialized {
             NavMode::Initializing
@@ -531,7 +692,9 @@ impl GekkZeroEngine {
     fn observability_mask(&self) -> u32 {
         let mut m = observability::HAS_MOCK_FLAG;
         if self.cfg.capability_tier != CapabilityTier::PvtOnly {
-            m |= observability::HAS_RAW_PR | observability::HAS_AGC | observability::HAS_BASEBAND_CN0;
+            m |= observability::HAS_RAW_PR
+                | observability::HAS_AGC
+                | observability::HAS_BASEBAND_CN0;
         }
         if self.cfg.capability_tier == CapabilityTier::MultiAntOrOsnma {
             m |= observability::HAS_OSNMA;
@@ -553,5 +716,195 @@ impl GekkZeroEngine {
 
     pub fn last_solution(&self) -> &PositionSolution {
         &self.last_solution
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clean_raw(mono_ns: u64, agc: f32, cn0: f32, mad: f32) -> RawGnssSummary {
+        RawGnssSummary {
+            mono_ns,
+            time_nanos: mono_ns as i64,
+            full_bias_nanos: -1_400_000_000_000_000_000,
+            bias_nanos: 0.0,
+            bias_unc_nanos: 15.0,
+            drift_ns_per_s: 120.0,
+            hw_clock_discontinuity_count: 1,
+            band_id: 0,
+            has_agc: true,
+            agc_level_db: agc,
+            median_cn0_resid_dbhz: cn0,
+            cn0_mad_dbhz: mad,
+            cross_sv_fading_corr: 0.15,
+            raim_t_stat: 4.5,
+            raim_dof: 6,
+            sol_sep_d2: 1.2,
+            sol_sep_dof: 2,
+            osnma_status: 0,
+            sv_count: 11,
+        }
+    }
+
+    #[test]
+    fn one_frame_jam_then_5km_hijack_is_rejected() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        let origin = EnuOrigin::new(25.20, 55.27, -17.2);
+        // Clean init + 3 nominal seconds
+        for s in 1..=4u64 {
+            let t = s * 1_000_000_000;
+            for k in 0..10u64 {
+                eng.push_event(SensorEvent::Imu(ImuSample {
+                    mono_ns: t - 100_000_000 + k * 10_000_000,
+                    accel_mps2: [0.0, 0.0, 9.7897],
+                    gyro_rad_s: [0.0, 0.0, 0.0],
+                    die_temp_c: 35.0,
+                }));
+            }
+            let (lat, lon, alt) = origin.enu_to_lla(Vec3::new((s - 1) as f64 * 20.0, 0.0, 0.0));
+            eng.push_event(SensorEvent::RawGnss(clean_raw(t, 34.0, 0.0, 2.0)));
+            eng.push_event(SensorEvent::Gnss(GnssFix {
+                mono_ns: t,
+                utc_ns: t,
+                lat_deg: lat,
+                lon_deg: lon,
+                alt_ellipsoid_m: alt,
+                h_acc_m: 3.0,
+                v_acc_m: 5.0,
+                vel_enu_mps: [20.0, 0.0, 0.0],
+                speed_acc_mps: 0.4,
+                has_velocity: true,
+                is_mock_or_simulated: false,
+                is_accessory_gnss: false,
+                ext_time_delta_s: f32::NAN,
+            }));
+            eng.flush(t);
+        }
+        // 1-frame empty jam report
+        let tj = 5_000_000_000u64;
+        eng.push_event(SensorEvent::RawGnss(RawGnssSummary {
+            mono_ns: tj,
+            has_agc: true,
+            agc_level_db: 22.0,
+            median_cn0_resid_dbhz: -13.0,
+            cn0_mad_dbhz: 1.5,
+            sv_count: 0,
+            ..RawGnssSummary::default()
+        }));
+        eng.flush(tj);
+        assert_eq!(eng.fsm.state, IntegrityState::JammedDenied);
+
+        // Now send +5 km teleport spoof matching true velocity & clean RF!
+        for s in 6..=15u64 {
+            let t = s * 1_000_000_000;
+            let (lat, lon, alt) =
+                origin.enu_to_lla(Vec3::new(5_000.0 + (s - 1) as f64 * 20.0, 0.0, 0.0));
+            eng.push_event(SensorEvent::RawGnss(clean_raw(t, 34.0, 0.0, 2.0)));
+            eng.push_event(SensorEvent::Gnss(GnssFix {
+                mono_ns: t,
+                utc_ns: t,
+                lat_deg: lat,
+                lon_deg: lon,
+                alt_ellipsoid_m: alt,
+                h_acc_m: 3.0,
+                v_acc_m: 5.0,
+                vel_enu_mps: [20.0, 0.0, 0.0],
+                speed_acc_mps: 0.4,
+                has_velocity: true,
+                is_mock_or_simulated: false,
+                is_accessory_gnss: false,
+                ext_time_delta_s: f32::NAN,
+            }));
+            let sol = eng.flush(t);
+            assert_ne!(
+                sol.integrity,
+                IntegrityState::Nominal,
+                "1-frame jam hijack silently re-anchored at t={s}s!"
+            );
+        }
+        assert_eq!(eng.fsm.state, IntegrityState::ConfirmedSpoof);
+    }
+
+    #[test]
+    fn degraded_multipath_disguised_carryoff_trips_layer4_cusum() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        let origin = EnuOrigin::new(25.20, 55.27, -17.2);
+        let mut t = 1_000_000_000u64;
+        // Nominal 5 s warm-up
+        for s in 0..5u64 {
+            for k in 0..100u64 {
+                let ns = t + k * 10_000_000;
+                eng.push_event(SensorEvent::Imu(ImuSample {
+                    mono_ns: ns,
+                    accel_mps2: [0.0, 0.0, 9.7897],
+                    gyro_rad_s: [0.0, 0.0, 0.0],
+                    die_temp_c: 35.0,
+                }));
+            }
+            let (lat, lon, alt) = origin.enu_to_lla(Vec3::new(s as f64 * 20.0, 0.0, 0.0));
+            eng.push_event(SensorEvent::RawGnss(clean_raw(t, 34.0, 0.0, 2.0)));
+            eng.push_event(SensorEvent::Gnss(GnssFix {
+                mono_ns: t,
+                utc_ns: t,
+                lat_deg: lat,
+                lon_deg: lon,
+                alt_ellipsoid_m: alt,
+                h_acc_m: 3.0,
+                v_acc_m: 5.0,
+                vel_enu_mps: [20.0, 0.0, 0.0],
+                speed_acc_mps: 0.4,
+                has_velocity: true,
+                is_mock_or_simulated: false,
+                is_accessory_gnss: false,
+                ext_time_delta_s: f32::NAN,
+            }));
+            eng.flush(t);
+            t += 1_000_000_000;
+        }
+        // Slow 2.0 m/s ramp disguised as UrbanBlockage (ΔAGC=-0.5, ΔCN0=-4.0, MAD=4.0) for 45 s
+        let mut saw_cusum = false;
+        let mut off = 0.0_f64;
+        for s in 5..50u64 {
+            for k in 0..100u64 {
+                let ns = t + k * 10_000_000;
+                eng.push_event(SensorEvent::Imu(ImuSample {
+                    mono_ns: ns,
+                    accel_mps2: [0.0, 0.0, 9.7897],
+                    gyro_rad_s: [0.0, 0.0, 0.0],
+                    die_temp_c: 35.0,
+                }));
+            }
+            off += 2.0;
+            let (lat, lon, alt) = origin.enu_to_lla(Vec3::new(s as f64 * 20.0 + off, 0.0, 0.0));
+            eng.push_event(SensorEvent::RawGnss(clean_raw(t, 33.5, -4.0, 4.0)));
+            eng.push_event(SensorEvent::Gnss(GnssFix {
+                mono_ns: t,
+                utc_ns: t,
+                lat_deg: lat,
+                lon_deg: lon,
+                alt_ellipsoid_m: alt,
+                h_acc_m: 12.0,
+                v_acc_m: 5.0,
+                vel_enu_mps: [22.0, 0.0, 0.0],
+                speed_acc_mps: 0.5,
+                has_velocity: true,
+                is_mock_or_simulated: false,
+                is_accessory_gnss: false,
+                ext_time_delta_s: f32::NAN,
+            }));
+            let sol = eng.flush(t);
+            if (sol.active_fault_reasons & gekkzero_core::types::fault_reasons::SHADOW_CUSUM_RAMP)
+                != 0
+            {
+                saw_cusum = true;
+                break;
+            }
+            t += 1_000_000_000;
+        }
+        assert!(
+            saw_cusum,
+            "Disguised 2 m/s carry-off bypassed Layer 4 CUSUM inside DegradedMultipath!"
+        );
     }
 }

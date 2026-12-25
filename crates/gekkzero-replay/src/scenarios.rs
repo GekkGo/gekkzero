@@ -3,14 +3,10 @@
 //! Scenarios anchor around Dubai (`25.20°N, 55.27°E`, `g = 9.7897 m/s²`,
 //! summer ambient `45°C / 60% RH`, `N_geoid = -27.2 m`).
 
-use serde::{Deserialize, Serialize};
-use gekkzero_core::math::{
-    EnuOrigin, Quat, Vec3, baro_scale_height_m, somigliana_gravity,
-};
+use gekkzero_core::math::{EnuOrigin, Quat, Vec3, baro_scale_height_m, somigliana_gravity};
 use gekkzero_core::rng::ChaCha8Rng;
-use gekkzero_core::types::{
-    BaroSample, GnssFix, ImuSample, RawGnssSummary, SensorEvent,
-};
+use gekkzero_core::types::{BaroSample, GnssFix, ImuSample, RawGnssSummary, SensorEvent};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScenarioKind {
@@ -22,7 +18,8 @@ pub enum ScenarioKind {
     TunnelBlackout60s,
     /// 5 km coastal teleport spoof (Layer 0/3 instant hard catch).
     SpoofTeleport5km,
-    /// Slow 2 m/s "frog-boil" carry-off velocity ramp (Layer 4 shadow CUSUM catch!).
+    /// Slow 3.5 m/s "frog-boil" carry-off velocity ramp (Layer 4 shadow CUSUM catch!).
+    /// (Variant/scenario ID keeps legacy `2mps` slug for trace compatibility.)
     SpoofFrogBoil2mps,
     /// Broadband RF jammer (AGC drop + CN0 collapse -> JammedDenied, NOT ConfirmedSpoof).
     BroadbandJammer,
@@ -139,14 +136,19 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
         let speed = speed0 + 2.5 * libm::sin(t * 0.09);
         let z_target = match kind {
             ScenarioKind::TunnelBlackout60s if (20.0..=80.0).contains(&t) => {
+                // Smooth raised-cosine tunnel profile (C¹ slope & zero portal acceleration impulse!)
                 let u = (t - 20.0) / 60.0;
-                -18.0 * libm::sin(core::f64::consts::PI * u)
+                -9.0 * (1.0 - libm::cos(2.0 * core::f64::consts::PI * u))
             }
             _ => 0.0,
         };
         let vz = (z_target - p.z) / dt;
         yaw += yaw_rate * dt;
-        v = Vec3::new(speed * libm::cos(yaw), speed * libm::sin(yaw), vz.clamp(-3.0, 3.0));
+        v = Vec3::new(
+            speed * libm::cos(yaw),
+            speed * libm::sin(yaw),
+            vz.clamp(-3.0, 3.0),
+        );
         let a_world = (v - prev_v).scale(1.0 / dt);
         let d_yaw = (yaw - prev_yaw) / dt;
         p = p + v.scale(dt);
@@ -243,8 +245,16 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
                 sv_count: 11,
             };
 
-            let mut gnss_p = p + Vec3::new(1.5 * rng.next_normal(), 1.5 * rng.next_normal(), 2.5 * rng.next_normal());
-            let mut gnss_v = v + Vec3::new(0.2 * rng.next_normal(), 0.2 * rng.next_normal(), 0.3 * rng.next_normal());
+            let mut gnss_p = p + Vec3::new(
+                1.5 * rng.next_normal(),
+                1.5 * rng.next_normal(),
+                2.5 * rng.next_normal(),
+            );
+            let mut gnss_v = v + Vec3::new(
+                0.2 * rng.next_normal(),
+                0.2 * rng.next_normal(),
+                0.3 * rng.next_normal(),
+            );
             let mut h_acc_m = 3.0_f32;
             let mut ext_time_delta_s = f32::NAN;
 
@@ -254,7 +264,11 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
                 raw.median_cn0_resid_dbhz = -6.5;
                 raw.cn0_mad_dbhz = 6.2;
                 raw.raim_t_stat = 32.0;
-                gnss_p = p + Vec3::new(18.0 * rng.next_normal(), 18.0 * rng.next_normal(), 6.0 * rng.next_normal());
+                gnss_p = p + Vec3::new(
+                    18.0 * rng.next_normal(),
+                    18.0 * rng.next_normal(),
+                    6.0 * rng.next_normal(),
+                );
                 h_acc_m = 12.0;
             } else if kind == ScenarioKind::SpoofTeleport5km && in_fault {
                 gnss_p = p + Vec3::new(5_000.0, 2_000.0, 30.0);
@@ -265,7 +279,7 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
                 raw.full_bias_nanos = -8_000_000_000; // 8 s jump
                 ext_time_delta_s = 8.0;
             } else if kind == ScenarioKind::SpoofFrogBoil2mps && in_fault {
-                // Slow carry-off ramp: 2 m/s east velocity drift + subtle overpower RF shift
+                // Slow carry-off ramp: 3.5 m/s east velocity drift + subtle overpower RF shift
                 let ramp = Vec3::new(3.5, 0.0, 0.0);
                 spoof_offset = spoof_offset + ramp.scale(1.0);
                 gnss_p = p + spoof_offset;

@@ -1,13 +1,28 @@
 //! Layers 0–6 multi-modal GNSS integrity detectors (RFC-0001 §5.2).
 //!
-//! Every detector emits a bounded log-odds vote plus explicit fault bitflags so a single
-//! noisy sensor can never silently force `ConfirmedSpoof` (except hard provenance/crypto vetoes).
+//! Audit fixes applied:
+//! - Exact `i128` delta for Android `full_bias_nanos` (eliminates 256 ns `f64` ULP loss!).
+//! - Closed all `classify_rf_2d` dead zones so AGC never adapts toward an attacker.
+//! - Layer bitmask (`layers_mask`) prevents L1+L5 dual-band events from double-counting
+//!   a single layer as 2 independent layers!
+//! - Never overwrites `prev_fix_enu` with rejected `hard_veto` / teleport fixes (fixes
+//!   the `t=56s` clean-exit false re-entry bug!).
 
-use gekkzero_core::integrity::{Chi2Alpha, TwoSidedCusum, chi2_threshold, clipped_log_odds_add, sigmoid};
+use gekkzero_core::integrity::{
+    Chi2Alpha, TwoSidedCusum, chi2_threshold, clipped_log_odds_add, sigmoid,
+};
 use gekkzero_core::math::Vec3;
 use gekkzero_core::types::{GnssFix, RawGnssSummary, context_flags, fault_reasons};
 
-/// 2D `(ΔAGC, ΔC/N0)` RF physical-layer classification (replaces brittle `+1` slope).
+/// Independent detector layer bits inside `DetectorEvidence::layers_mask`.
+pub const LAYER_0_BIT: u8 = 1 << 0;
+pub const LAYER_1_BIT: u8 = 1 << 1;
+pub const LAYER_2_BIT: u8 = 1 << 2;
+pub const LAYER_3_BIT: u8 = 1 << 3;
+pub const LAYER_4_BIT: u8 = 1 << 4;
+pub const LAYER_5_BIT: u8 = 1 << 5;
+
+/// 2D `(ΔAGC, ΔC/N0)` RF physical-layer classification (zero dead zones!).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RfRegion {
@@ -34,11 +49,15 @@ pub fn classify_rf_2d(delta_agc_db: f32, delta_cn0_dbhz: f32, cn0_mad_dbhz: f32)
     if delta_agc_db <= -3.0 && delta_cn0_dbhz <= -5.0 && cn0_mad_dbhz < 4.5 {
         return RfRegion::BroadbandJamming;
     }
-    // Narrowband CW or notched jammer: either strong AGC drop with mild CN0 hit or steep CN0 collapse
-    if delta_agc_db <= -3.0 && delta_cn0_dbhz > -5.0 && delta_cn0_dbhz < 0.0 {
+    // Narrowband CW or notched jammer: strong AGC drop with negative CN0, or moderate drop with clear CN0 loss
+    // (avoids tripping JammedDenied on ~3σ ambient Gaussian noise like ΔAGC=-1.0 dB, ΔCN0=-0.18 dB-Hz!).
+    if (delta_agc_db <= -3.0 && delta_cn0_dbhz < 0.0)
+        || (delta_agc_db <= -1.5 && delta_cn0_dbhz <= -1.5 && cn0_mad_dbhz < 4.5)
+    {
         return RfRegion::CwOrNotchedJam;
     }
-    if delta_agc_db <= -0.8 && (0.5..=3.0).contains(&delta_cn0_dbhz) {
+    // Subtle carry-off (upper-unbounded so (+4.0 dB-Hz, -0.9 dB) never falls into Nominal!)
+    if delta_agc_db <= -0.8 && delta_cn0_dbhz >= 0.5 {
         return RfRegion::AmbiguousCarryOff;
     }
     RfRegion::Nominal
@@ -46,15 +65,12 @@ pub fn classify_rf_2d(delta_agc_db: f32, delta_cn0_dbhz: f32, cn0_mad_dbhz: f32)
 
 #[derive(Clone, Copy, Debug)]
 pub struct AntiSpoofConfig {
-    /// CUSUM threshold tuned higher than naive `h=4.5–6.0` (avoids 1.4–6.4 false alarms/hr).
     pub cusum_k: f64,
     pub cusum_h: f64,
     pub cusum_ar1_rho: f64,
-    /// Hard teleport speed limit (m/s).
     pub max_physical_speed_mps: f64,
-    /// External TLS/Roughtime tolerance (s).
     pub max_utc_delta_s: f64,
-    /// Expected TCXO oscillator max drift rate (ns/s) for un-discontinued Android clocks.
+    /// Conservative TCXO drift budget for consumer phones swinging 45°C -> 18°C (~15 ppm).
     pub max_tcxo_drift_ns_per_s: f64,
 }
 
@@ -63,38 +79,49 @@ impl Default for AntiSpoofConfig {
         Self {
             cusum_k: 0.5,
             cusum_h: 9.0,
-            cusum_ar1_rho: 0.75,
+            // Velocity residuals have much weaker lag-1 correlation than pseudorange multipath;
+            // ρ=0.75 attenuates sustained 2 m/s carry-offs by 0.378x and causes CUSUM to stall!
+            cusum_ar1_rho: 0.25,
             max_physical_speed_mps: 300.0,
             max_utc_delta_s: 2.0,
-            max_tcxo_drift_ns_per_s: 2_500.0, // ~2.5 ppm margin
+            max_tcxo_drift_ns_per_s: 15_000.0,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DetectorEvidence {
-    /// Number of independent detector layers flagging spoof this epoch.
-    pub independent_layers_tripped: u8,
+    /// Bitmask of independent detector layers (`LAYER_0_BIT..LAYER_5_BIT`) — prevents double-counting!
+    pub layers_mask: u8,
     pub hard_veto: bool,
     pub jamming_detected: bool,
     pub multipath_detected: bool,
+    pub soft_anomaly: bool,
+    pub gnss_outage_no_agc: bool,
     pub rf_clean: bool,
     pub clock_clean: bool,
+    pub osnma_verified: bool,
     pub fault_reasons: u64,
-    /// Calibrated fused anomaly posterior in `[0, 1]`.
     pub spoof_score: f32,
     pub log_odds: f64,
 }
 
-/// Persistent baseline & CUSUM state for Layers 0–6 (adapted ONLY inside `Nominal`!).
+impl DetectorEvidence {
+    #[inline]
+    pub fn independent_layers_tripped(&self) -> u8 {
+        self.layers_mask.count_ones() as u8
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct LayerState {
     pub cfg: AntiSpoofConfig,
-    // Layer 0: Android GnssClock baseline
+    // Layer 0: exact i128 Android GnssClock baseline (no f64 ULP loss!)
     has_clock_baseline: bool,
     last_hw_disc_count: u32,
     last_clock_mono_ns: u64,
-    last_gnss_rx_offset_ns: f64,
+    last_rx_offset_i128: i128,
+    last_bias_nanos: f64,
     // Layer 1: Per-band AGC baseline (up to 4 carrier bands)
     agc_baseline_db: [f32; 4],
     agc_init: [bool; 4],
@@ -103,7 +130,7 @@ pub struct LayerState {
     // Layer 4: AR(1)-whitened velocity CUSUM (shadow vs GNSS)
     pub vel_cusum_x: TwoSidedCusum,
     pub vel_cusum_y: TwoSidedCusum,
-    // Layer 0: previous fix for kinematic teleport check
+    // Layer 0: last *non-vetoed* trusted/candidate fix for teleport check
     has_prev_fix: bool,
     prev_fix_mono_ns: u64,
     prev_fix_enu: Vec3,
@@ -117,7 +144,8 @@ impl LayerState {
             has_clock_baseline: false,
             last_hw_disc_count: 0,
             last_clock_mono_ns: 0,
-            last_gnss_rx_offset_ns: 0.0,
+            last_rx_offset_i128: 0,
+            last_bias_nanos: 0.0,
             agc_baseline_db: [0.0; 4],
             agc_init: [false; 4],
             low_raim_streak: 0,
@@ -135,6 +163,12 @@ impl LayerState {
         self.vel_cusum_y.reset();
     }
 
+    /// Decay spoof posterior slightly during clean denied/tunnel outages.
+    pub fn decay_outage(&mut self, dt_s: f64) {
+        let alpha = (dt_s * 0.1).clamp(0.0, 0.2);
+        self.log_odds_ema = self.log_odds_ema * (1.0 - alpha) + (-2.0) * alpha;
+    }
+
     /// Evaluate Layer 0–2 raw GNSS summary (Android `RawGnss` / embedded).
     pub fn eval_raw_gnss(
         &mut self,
@@ -146,42 +180,57 @@ impl LayerState {
         let mut l1_trip = false;
         let mut l2_trip = false;
 
-        // Layer 0: OSNMA hard veto (only when receiver explicitly reports FAIL = 2)
+        // Layer 0: Galileo OSNMA verdict (`1 = pass`, `2 = fail`)
         if raw.osnma_status == 2 {
             ev.hard_veto = true;
             ev.fault_reasons |= fault_reasons::OSNMA_FAIL;
             l0_trip = true;
+        } else if raw.osnma_status == 1 {
+            ev.osnma_verified = true;
         }
 
-        // Layer 0: Android GnssClock check with explicit sign convention:
-        // t_GNSS = time_nanos - (full_bias_nanos + bias_nanos)
-        let rx_offset_ns = (raw.time_nanos as f64)
-            - ((raw.full_bias_nanos as f64) + raw.bias_nanos)
-            - (raw.mono_ns as f64);
+        // Layer 0: Exact i128 Android GnssClock check (`t_GNSS = time_nanos - (full_bias_nanos + bias_nanos)`)
+        let rx_offset_i128 = (raw.time_nanos as i128)
+            .saturating_sub(raw.full_bias_nanos as i128)
+            .saturating_sub(raw.mono_ns as i128);
         if !self.has_clock_baseline || raw.hw_clock_discontinuity_count != self.last_hw_disc_count {
             self.has_clock_baseline = true;
             self.last_hw_disc_count = raw.hw_clock_discontinuity_count;
             self.last_clock_mono_ns = raw.mono_ns;
-            self.last_gnss_rx_offset_ns = rx_offset_ns;
+            self.last_rx_offset_i128 = rx_offset_i128;
+            self.last_bias_nanos = raw.bias_nanos;
             ev.clock_clean = true;
         } else {
             let dt_s = (raw.mono_ns.saturating_sub(self.last_clock_mono_ns)) as f64 * 1e-9;
-            if dt_s > 0.05 && dt_s < 30.0 {
-                let d_offset = (rx_offset_ns - self.last_gnss_rx_offset_ns).abs();
-                let allowed = self.cfg.max_tcxo_drift_ns_per_s * dt_s
-                    + raw.bias_unc_nanos.max(500.0) * 3.0
-                    + 1_000.0;
+            if dt_s > 0.05 {
+                let d_int = (rx_offset_i128 - self.last_rx_offset_i128) as f64;
+                let d_bias = if raw.bias_nanos.is_finite() && self.last_bias_nanos.is_finite() {
+                    raw.bias_nanos - self.last_bias_nanos
+                } else {
+                    0.0
+                };
+                let d_offset = (d_int - d_bias).abs();
+                let bias_unc = if raw.bias_unc_nanos.is_finite() {
+                    raw.bias_unc_nanos.clamp(500.0, 1e6)
+                } else {
+                    500.0
+                };
+                let allowed = self.cfg.max_tcxo_drift_ns_per_s * dt_s + bias_unc * 3.0 + 1_500.0;
                 if d_offset > allowed {
                     ev.fault_reasons |= fault_reasons::CLOCK_JUMP_UNEXPLAINED;
                     l0_trip = true;
                     ev.clock_clean = false;
                 } else {
                     ev.clock_clean = true;
+                    // Keep rolling anchor fresh ONLY after a validated dt_s > 0.05 clean check.
+                    if adapt_baselines {
+                        self.last_clock_mono_ns = raw.mono_ns;
+                        self.last_rx_offset_i128 = rx_offset_i128;
+                        if raw.bias_nanos.is_finite() {
+                            self.last_bias_nanos = raw.bias_nanos;
+                        }
+                    }
                 }
-            }
-            if adapt_baselines {
-                self.last_clock_mono_ns = raw.mono_ns;
-                self.last_gnss_rx_offset_ns = rx_offset_ns;
             }
         }
 
@@ -197,8 +246,10 @@ impl LayerState {
             match region {
                 RfRegion::Nominal => {
                     ev.rf_clean = true;
-                    if adapt_baselines {
-                        // Slow EMA ONLY inside Nominal state!
+                    // Strictly freeze AGC baseline outside tight clean band so mild sub-threshold
+                    // interference can never slowly drag the baseline toward an attacker.
+                    if adapt_baselines && d_agc.abs() < 1.0 && raw.median_cn0_resid_dbhz.abs() < 1.5
+                    {
                         self.agc_baseline_db[band] =
                             0.98 * self.agc_baseline_db[band] + 0.02 * raw.agc_level_db;
                     }
@@ -219,16 +270,16 @@ impl LayerState {
                     l1_trip = true;
                 }
                 RfRegion::AmbiguousCarryOff => {
-                    // Do not hard-trip alone; raise mild log-odds for Layer 4 corroboration.
+                    ev.soft_anomaly = true;
                     ev.log_odds = clipped_log_odds_add(ev.log_odds, 1.0, 0.8, 2.0);
                 }
             }
         } else if raw.sv_count == 0 {
-            ev.jamming_detected = true;
-            ev.fault_reasons |= fault_reasons::RF_BROADBAND_JAMMING;
+            // Without AGC, zero satellites indicates an outage/tunnel rather than confirmed RF jamming.
+            ev.gnss_outage_no_agc = true;
         }
 
-        // Cross-SV fading correlation (fixes M5: ONLY counts if NOT attenuated by gantries/overpasses!)
+        // Cross-SV fading correlation (ONLY counts if NOT attenuated by gantries/overpasses!)
         if raw.cross_sv_fading_corr.is_finite()
             && raw.cross_sv_fading_corr > 0.80
             && raw.median_cn0_resid_dbhz >= -2.0
@@ -242,7 +293,6 @@ impl LayerState {
             let t_hi = chi2_threshold(raw.raim_dof as usize, Chi2Alpha::P1e4);
             let t_val = raw.raim_t_stat as f64;
             if t_val > t_hi {
-                // Distinguish mild multipath vs severe residual fault via MAD dispersion
                 if raw.cn0_mad_dbhz >= 3.5 {
                     ev.multipath_detected = true;
                 } else {
@@ -254,6 +304,7 @@ impl LayerState {
                 self.low_raim_streak = self.low_raim_streak.saturating_add(1);
                 if self.low_raim_streak >= 30 {
                     ev.fault_reasons |= fault_reasons::RAIM_SYNTHETIC_LOW;
+                    ev.soft_anomaly = true;
                     ev.log_odds = clipped_log_odds_add(ev.log_odds, 1.2, 0.6, 2.0);
                 }
             } else {
@@ -268,16 +319,16 @@ impl LayerState {
             }
         }
 
-        if l0_trip {
-            ev.independent_layers_tripped = ev.independent_layers_tripped.saturating_add(1);
+        if l0_trip && (ev.layers_mask & LAYER_0_BIT) == 0 {
+            ev.layers_mask |= LAYER_0_BIT;
             ev.log_odds = clipped_log_odds_add(ev.log_odds, 3.0, 1.2, 4.0);
         }
-        if l1_trip {
-            ev.independent_layers_tripped = ev.independent_layers_tripped.saturating_add(1);
+        if l1_trip && (ev.layers_mask & LAYER_1_BIT) == 0 {
+            ev.layers_mask |= LAYER_1_BIT;
             ev.log_odds = clipped_log_odds_add(ev.log_odds, 2.5, 1.2, 4.0);
         }
-        if l2_trip {
-            ev.independent_layers_tripped = ev.independent_layers_tripped.saturating_add(1);
+        if l2_trip && (ev.layers_mask & LAYER_2_BIT) == 0 {
+            ev.layers_mask |= LAYER_2_BIT;
             ev.log_odds = clipped_log_odds_add(ev.log_odds, 2.5, 1.1, 4.0);
         }
     }
@@ -296,7 +347,9 @@ impl LayerState {
         baro_vert_z_score: Option<f64>,
         specific_force_mismatch_z: Option<f64>,
         coarse_anchor_conflict: bool,
-        suppress_raw_pos_gate: bool,
+        suppress_teleport_gate: bool,
+        suppress_raw_pos_nis: bool,
+        recovery_disp_mismatch: bool,
         ev: &mut DetectorEvidence,
     ) {
         let mut l0_trip = false;
@@ -318,8 +371,10 @@ impl LayerState {
             l0_trip = true;
         }
 
-        // Layer 0: Physical teleport check between consecutive fixes (skip right after long outage)
-        if !suppress_raw_pos_gate && self.has_prev_fix {
+        // Layer 0: Physical teleport check vs last NON-VETOED fix (fixes t=56s clean-exit re-entry!)
+        // Suppressed ONLY on fix #1 exiting an outage so subsequent recovery fixes stay protected.
+        let mut teleport_tripped = false;
+        if !suppress_teleport_gate && self.has_prev_fix {
             let dt_s = (fix.mono_ns.saturating_sub(self.prev_fix_mono_ns)) as f64 * 1e-9;
             if dt_s > 0.1 && dt_s < 5.0 {
                 let d_m = (fix_enu - self.prev_fix_enu).norm();
@@ -327,15 +382,24 @@ impl LayerState {
                     ev.hard_veto = true;
                     ev.fault_reasons |= fault_reasons::TELEPORT_VELOCITY;
                     l0_trip = true;
+                    teleport_tripped = true;
                 }
             }
         }
-        self.has_prev_fix = true;
-        self.prev_fix_mono_ns = fix.mono_ns;
-        self.prev_fix_enu = fix_enu;
+        // Only update `prev_fix_enu` when no detector layer rejected or flagged this fix!
+        if !teleport_tripped
+            && !fix.is_mock_or_simulated
+            && !ev.hard_veto
+            && ev.independent_layers_tripped() == 0
+        {
+            self.has_prev_fix = true;
+            self.prev_fix_mono_ns = fix.mono_ns;
+            self.prev_fix_enu = fix_enu;
+        }
 
-        // Layer 3: Filter-domain Mahalanobis NIS (suppressed for raw p right after tunnel exit — C3 fix!)
-        if !suppress_raw_pos_gate {
+        // Layer 3: Filter-domain Mahalanobis NIS (suppressed vs drifted pre-tunnel `p` during
+        // non-spoof outage re-acquisition, where incremental `Δp_GNSS vs Δp_INS` guards instead!).
+        if !suppress_raw_pos_nis {
             let soft = chi2_threshold(3, Chi2Alpha::P1e3);
             let hard = chi2_threshold(3, Chi2Alpha::P1e5);
             if pos_nis > hard {
@@ -344,6 +408,9 @@ impl LayerState {
             } else if pos_nis > soft {
                 ev.multipath_detected = true;
             }
+        } else if recovery_disp_mismatch {
+            ev.fault_reasons |= fault_reasons::NIS_POS_GATE;
+            l3_trip = true;
         }
         if let Some(vn) = vel_nis {
             let hard_v = chi2_threshold(3, Chi2Alpha::P1e5);
@@ -400,28 +467,33 @@ impl LayerState {
             l5_trip = true;
         }
 
-        if l0_trip {
-            ev.independent_layers_tripped = ev.independent_layers_tripped.saturating_add(1);
+        if l0_trip && (ev.layers_mask & LAYER_0_BIT) == 0 {
+            ev.layers_mask |= LAYER_0_BIT;
             ev.log_odds = clipped_log_odds_add(ev.log_odds, 4.0, 1.5, 5.0);
         }
-        if l3_trip {
-            ev.independent_layers_tripped = ev.independent_layers_tripped.saturating_add(1);
+        if l3_trip && (ev.layers_mask & LAYER_3_BIT) == 0 {
+            ev.layers_mask |= LAYER_3_BIT;
             ev.log_odds = clipped_log_odds_add(ev.log_odds, 2.5, 1.0, 3.5);
         }
-        if l4_trip {
-            ev.independent_layers_tripped = ev.independent_layers_tripped.saturating_add(1);
+        if l4_trip && (ev.layers_mask & LAYER_4_BIT) == 0 {
+            ev.layers_mask |= LAYER_4_BIT;
             ev.log_odds = clipped_log_odds_add(ev.log_odds, 2.8, 1.2, 4.0);
         }
-        if l5_trip {
-            ev.independent_layers_tripped = ev.independent_layers_tripped.saturating_add(1);
+        if l5_trip && (ev.layers_mask & LAYER_5_BIT) == 0 {
+            ev.layers_mask |= LAYER_5_BIT;
             ev.log_odds = clipped_log_odds_add(ev.log_odds, 2.2, 1.0, 3.5);
         }
 
-        if ev.independent_layers_tripped == 0 && !ev.jamming_detected && !ev.multipath_detected {
+        if ev.osnma_verified && ev.independent_layers_tripped() == 0 {
+            ev.log_odds = clipped_log_odds_add(ev.log_odds, -2.5, 1.0, 3.0);
+        } else if ev.independent_layers_tripped() == 0
+            && !ev.jamming_detected
+            && !ev.multipath_detected
+            && !ev.soft_anomaly
+        {
             ev.log_odds = clipped_log_odds_add(ev.log_odds, -1.5, 0.8, 2.0);
         }
 
-        // Smooth posterior
         self.log_odds_ema = (0.75 * self.log_odds_ema + 0.25 * ev.log_odds).clamp(-6.0, 8.0);
         ev.spoof_score = sigmoid(self.log_odds_ema) as f32;
     }

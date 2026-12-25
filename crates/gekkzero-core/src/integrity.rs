@@ -113,10 +113,7 @@ pub fn solution_separation_disjoint_3d(
     p_b: Mat3,
     p_ab: Mat3,
 ) -> Option<f64> {
-    let p_diff = p_a
-        .add_mat(p_b)
-        .sub_mat(p_ab)
-        .sub_mat(p_ab.transpose());
+    let p_diff = p_a.add_mat(p_b).sub_mat(p_ab).sub_mat(p_ab.transpose());
     let d = x_a - x_b;
     let inv = p_diff.inverse()?;
     let tmp = inv.mul_vec(d);

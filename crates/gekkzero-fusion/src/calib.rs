@@ -35,13 +35,26 @@ impl ThermalBiasSpline {
     }
 
     pub fn observe(&mut self, temp_c: f32, ba_resid: Vec3, bg_resid: Vec3) {
-        if !temp_c.is_finite() {
+        if !temp_c.is_finite()
+            || !ba_resid.x.is_finite()
+            || !ba_resid.y.is_finite()
+            || !ba_resid.z.is_finite()
+            || !bg_resid.x.is_finite()
+            || !bg_resid.y.is_finite()
+            || !bg_resid.z.is_finite()
+        {
             return;
         }
         let idx = (Self::temp_to_pos(temp_c) + 0.5) as usize;
         let idx = idx.min(TEMP_BINS - 1);
         let c = self.counts[idx];
-        let alpha = if c < 10 { 0.2 } else { 0.02 };
+        let alpha = if c == 0 {
+            1.0
+        } else if c < 10 {
+            0.2
+        } else {
+            0.02
+        };
         self.accel_bins[idx] = self.accel_bins[idx] * (1.0 - alpha) + ba_resid * alpha;
         self.gyro_bins[idx] = self.gyro_bins[idx] * (1.0 - alpha) + bg_resid * alpha;
         self.counts[idx] = c.saturating_add(1);
@@ -57,7 +70,23 @@ impl ThermalBiasSpline {
         let i1 = (i0 + 1).min(TEMP_BINS - 1);
         let f = pos - (i0 as f64);
         if self.counts[i0] == 0 && self.counts[i1] == 0 {
-            return (Vec3::ZERO, Vec3::ZERO);
+            // Extrapolate from nearest populated bin (never cliff-drop to ZERO on empty bins!).
+            let mut best_dist = usize::MAX;
+            let mut best_idx: Option<usize> = None;
+            let target = (pos + 0.5) as usize;
+            for (k, &c) in self.counts.iter().enumerate() {
+                if c > 0 {
+                    let d = k.abs_diff(target);
+                    if d < best_dist {
+                        best_dist = d;
+                        best_idx = Some(k);
+                    }
+                }
+            }
+            return match best_idx {
+                Some(k) => (self.accel_bins[k], self.gyro_bins[k]),
+                None => (Vec3::ZERO, Vec3::ZERO),
+            };
         }
         if self.counts[i1] == 0 {
             return (self.accel_bins[i0], self.gyro_bins[i0]);
@@ -106,10 +135,17 @@ impl MotionCueDetector {
         }
     }
 
-    /// Feed IMU sample; returns `(is_stationary_zupt, roughness_var)`.
-    pub fn update(&mut self, s: &ImuSample, dt_s: f64) -> (bool, f64) {
+    /// Feed IMU sample (using bias-compensated gyro & local gravity `g_local`).
+    /// Returns `(is_stationary_zupt, roughness_var)`.
+    pub fn update(
+        &mut self,
+        s: &ImuSample,
+        gyro_corr: Vec3,
+        g_local: f64,
+        dt_s: f64,
+    ) -> (bool, f64) {
         let a = Vec3::from_array(s.accel_mps2);
-        let g = Vec3::from_array(s.gyro_rad_s);
+        let g = gyro_corr;
         if !self.initialized {
             self.lp_accel = a;
             self.lp_gyro = g;
@@ -118,6 +154,7 @@ impl MotionCueDetector {
             return (false, 0.0);
         }
         let alpha_lp = clamp(dt_s / 0.25, 0.01, 0.5); // ~0.6–3 Hz low-pass
+        let alpha_fast = clamp(dt_s / 0.10, 0.01, 0.5); // rate-independent EMA!
         let prev_lp_a = self.lp_accel;
         self.lp_accel = prev_lp_a * (1.0 - alpha_lp) + a * alpha_lp;
         self.lp_gyro = self.lp_gyro * (1.0 - alpha_lp) + g * alpha_lp;
@@ -125,17 +162,19 @@ impl MotionCueDetector {
         let lp_norm = self.lp_accel.norm();
         let diff_lp = lp_norm - self.lp_accel_norm_mean;
         self.lp_accel_norm_mean += alpha_lp * diff_lp;
-        self.lp_accel_norm_var = (1.0 - alpha_lp) * self.lp_accel_norm_var + alpha_lp * diff_lp * diff_lp;
+        self.lp_accel_norm_var =
+            (1.0 - alpha_lp) * self.lp_accel_norm_var + alpha_lp * diff_lp * diff_lp;
 
         // High-pass energy isolates engine/road vibration without corrupting standstill test
         let hp_a = a - self.lp_accel;
-        self.hp_accel_energy = 0.9 * self.hp_accel_energy + 0.1 * hp_a.norm_sq();
+        self.hp_accel_energy =
+            (1.0 - alpha_fast) * self.hp_accel_energy + alpha_fast * hp_a.norm_sq();
         let g_norm = g.norm();
-        self.gyro_norm_ema = 0.9 * self.gyro_norm_ema + 0.1 * g_norm;
+        self.gyro_norm_ema = (1.0 - alpha_fast) * self.gyro_norm_ema + alpha_fast * g_norm;
 
-        // Multi-cue ZUPT: band-limited accel variance & low-passed gyro rate stay near zero
-        // even when engine idle vibrates at 20–50 Hz!
-        let cue_ok = self.lp_accel_norm_var < 0.012 && self.lp_gyro.norm() < 0.015;
+        // Multi-cue ZUPT: band-limited accel variance, norm close to gravity, & bias-corr gyro ≈ 0
+        let grav_ok = (lp_norm - g_local).abs() < 0.35;
+        let cue_ok = grav_ok && self.lp_accel_norm_var < 0.012 && self.lp_gyro.norm() < 0.015;
         if cue_ok {
             self.stationary_dur_s += dt_s;
         } else {

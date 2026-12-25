@@ -3,10 +3,12 @@ resolver = "3"
 members = [
     "crates/gekkzero-core",
     "crates/gekkzero-graph",
+    "crates/gekkzero-graphc",
     "crates/gekkzero-anti-spoof",
     "crates/gekkzero-fusion",
     "crates/gekkzero-runtime",
     "crates/gekkzero-replay",
+    "crates/gekkzero-ffi",
     "crates/gekkzero-cli",
     "crates/gekkzero-wasm",
 ]

@@ -1,0 +1,20 @@
+[package]
+name = "gekkzero-graphc"
+description = "Offline std compiler building validated .ggtile v2 (GGGT) 3D road-graph archives with QA checks."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "gekkzero-graphc"
+path = "src/main.rs"
+
+[dependencies]
+libm.workspace = true
+gekkzero-graph = { path = "../gekkzero-graph" }
+
+[dev-dependencies]
+libm.workspace = true

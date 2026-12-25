@@ -2,10 +2,10 @@
 
 use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
 use gekkzero_core::math::EnuOrigin;
 use gekkzero_core::types::{CapabilityTier, IntegrityState, PositionSolution, SensorEvent};
 use gekkzero_fusion::{EngineConfig, GekkZeroEngine};
+use serde::{Deserialize, Serialize};
 
 use crate::scenarios::Scenario;
 
@@ -27,7 +27,10 @@ pub struct ScenarioScore {
     pub digest_hex: String,
 }
 
-pub fn evaluate_scenario(sc: &Scenario, tier: CapabilityTier) -> (ScenarioScore, Vec<PositionSolution>) {
+pub fn evaluate_scenario(
+    sc: &Scenario,
+    tier: CapabilityTier,
+) -> (ScenarioScore, Vec<PositionSolution>) {
     let cfg = EngineConfig {
         capability_tier: tier,
         ..EngineConfig::default()
@@ -64,9 +67,12 @@ pub fn evaluate_scenario(sc: &Scenario, tier: CapabilityTier) -> (ScenarioScore,
                 gt_idx += 1;
             }
             let gt = sc.ground_truth[gt_idx];
-            if sol.mono_ns.abs_diff(gt.mono_ns) <= 600_000_000 && sol.integrity != IntegrityState::Uninit {
+            if sol.mono_ns.abs_diff(gt.mono_ns) <= 600_000_000
+                && sol.integrity != IntegrityState::Uninit
+            {
                 let est = origin.lla_to_enu(sol.lat_deg, sol.lon_deg, sol.alt_ellipsoid_m);
-                let err_2d = libm::sqrt((est.x - gt.enu_m[0]).powi(2) + (est.y - gt.enu_m[1]).powi(2));
+                let err_2d =
+                    libm::sqrt((est.x - gt.enu_m[0]).powi(2) + (est.y - gt.enu_m[1]).powi(2));
                 sum_sq_2d += err_2d * err_2d;
                 if err_2d > max_err_2d {
                     max_err_2d = err_2d;
@@ -106,7 +112,12 @@ pub fn evaluate_scenario(sc: &Scenario, tier: CapabilityTier) -> (ScenarioScore,
                 }
 
                 // Determinism hash over bit patterns
-                for b in sol.lat_deg.to_le_bytes().iter().chain(sol.lon_deg.to_le_bytes().iter()) {
+                for b in sol
+                    .lat_deg
+                    .to_le_bytes()
+                    .iter()
+                    .chain(sol.lon_deg.to_le_bytes().iter())
+                {
                     fnv ^= *b as u64;
                     fnv = fnv.wrapping_mul(0x0100_0000_01b3);
                 }
@@ -129,7 +140,11 @@ pub fn evaluate_scenario(sc: &Scenario, tier: CapabilityTier) -> (ScenarioScore,
     let score = ScenarioScore {
         name: sc.kind.name().to_string(),
         samples: count,
-        ate_2d_rmse_m: if count > 0 { libm::sqrt(sum_sq_2d / count as f64) } else { 0.0 },
+        ate_2d_rmse_m: if count > 0 {
+            libm::sqrt(sum_sq_2d / count as f64)
+        } else {
+            0.0
+        },
         ate_2d_max_m: max_err_2d,
         tunnel_exit_err_m: tunnel_exit_err,
         spoof_ttd_s,

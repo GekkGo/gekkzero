@@ -18,9 +18,7 @@
 //! only observe `r_x` via NHC (RFC-0001 §4.2 / M4).
 
 use crate::integrity::nis;
-use crate::math::{
-    Mat3, Quat, Vec3, clamp, invert_spd_small, omega_ie_enu, somigliana_gravity,
-};
+use crate::math::{Mat3, Quat, Vec3, clamp, invert_spd_small, omega_ie_enu, somigliana_gravity};
 
 pub const ERR_DIM: usize = 24;
 
@@ -114,6 +112,7 @@ pub struct FejEskf {
     fej_q_np: Quat,
     prev_gyro: Vec3,
     prev_accel: Vec3,
+    prev_dt: f64,
     has_prev_imu: bool,
     pub initialized: bool,
     /// Optional out-of-state die-temp compensation added directly to biases.
@@ -143,6 +142,7 @@ impl FejEskf {
             fej_q_np: Quat::IDENTITY,
             prev_gyro: Vec3::ZERO,
             prev_accel: Vec3::ZERO,
+            prev_dt: 0.01,
             has_prev_imu: false,
             initialized: false,
             tco_ba: Vec3::ZERO,
@@ -216,7 +216,8 @@ impl FejEskf {
         if !self.initialized || !(dt > 0.0 && dt <= 0.5) {
             self.prev_accel = accel_m;
             self.prev_gyro = gyro_m;
-            self.has_prev_imu = true;
+            self.has_prev_imu = false;
+            self.prev_dt = 0.01;
             return;
         }
         let f_hat = accel_m - self.b_a - self.tco_ba;
@@ -236,20 +237,27 @@ impl FejEskf {
         let g_n = Vec3::new(0.0, 0.0, -g_val);
         let omega_ie_n = omega_ie_enu(self.cfg.lat_deg);
 
-        // Two-sample coning correction: Δθ + (1/12) (Δθ_prev × Δθ_curr)
-        let dtheta_prev = omega_prev.scale(dt);
+        // Two-sample coning correction using true previous interval `prev_dt`
+        let dt_prev = if self.has_prev_imu {
+            self.prev_dt.clamp(0.001, 0.2)
+        } else {
+            dt
+        };
+        let dtheta_prev = omega_prev.scale(dt_prev);
         let dtheta_curr = omega_hat.scale(dt);
         let coning = dtheta_prev.cross(dtheta_curr).scale(1.0 / 12.0);
         let r_np_old = self.q_np.to_mat3();
         let omega_ie_p = r_np_old.transpose().mul_vec(omega_ie_n);
-        let dtheta_net = omega_hat.scale(dt) + coning - omega_ie_p.scale(dt);
+        let dtheta_net = dtheta_curr + coning - omega_ie_p.scale(dt);
 
-        // Midpoint sculling-compensated specific force into ENU
+        // Midpoint strapdown rotation + Savage O(dt³) two-sample sculling correction
+        // (avoids double-counting 0.5 * dθ × dv on top of r_mid — Audit C3 fix!).
+        let dv_prev = f_prev.scale(dt_prev);
+        let dv_curr = f_hat.scale(dt);
         let dv_body = (f_prev + f_hat).scale(0.5 * dt);
-        let sculling = dtheta_curr.cross(dv_body).scale(0.5);
+        let sculling = (dtheta_prev.cross(dv_curr) + dv_prev.cross(dtheta_curr)).scale(1.0 / 12.0);
         let r_mid = self.q_np.mul(Quat::exp(dtheta_net.scale(0.5))).to_mat3();
-        let a_n = r_mid.mul_vec(dv_body + sculling).scale(1.0 / dt)
-            + g_n
+        let a_n = r_mid.mul_vec(dv_body + sculling).scale(1.0 / dt) + g_n
             - omega_ie_n.cross(self.v).scale(2.0);
 
         // Update nominal kinematics
@@ -263,16 +271,16 @@ impl FejEskf {
         self.b_p_dot *= libm::exp(-dt / self.cfg.tau_bp_dot_s);
         self.b_clk_m += self.b_clk_dot_mps * dt;
 
-        // First-Estimates Jacobian propagation (use FEJ attitude for consistent yaw nullspace)
+        // First-Estimates Jacobian propagation (trapezoidal FEJ kinematics matching nominal)
         let r_fej = self.fej_q_np.to_mat3();
         let f_fej = f_hat;
         let dv_dtheta = r_fej.mul_mat(f_fej.skew()).scale(-dt);
         let dv_dba = r_fej.scale(-dt);
         let dth_dth = Mat3::IDENTITY.sub_mat(omega_hat.skew().scale(dt));
 
-        // Update FEJ states along nominal kinematics
+        let fej_v_old = self.fej_v;
         self.fej_v = self.fej_v + a_n.scale(dt);
-        self.fej_p = self.fej_p + (self.fej_v).scale(dt);
+        self.fej_p = self.fej_p + (fej_v_old + self.fej_v).scale(0.5 * dt);
         self.fej_q_np = self.fej_q_np.mul(Quat::exp(dtheta_net)).normalize();
 
         // Build sparse transition Φ = I + F*dt (only nonzero blocks applied explicitly for speed!)
@@ -328,10 +336,13 @@ impl FejEskf {
         let qg = self.cfg.gyro_noise_std * self.cfg.gyro_noise_std * dt;
         let qba = self.cfg.ba_rw_std * self.cfg.ba_rw_std * dt;
         let qbg = self.cfg.bg_rw_std * self.cfg.bg_rw_std * dt;
-        let qvp = self.cfg.mount_rw_std * mount_rw_scale * self.cfg.mount_rw_std * mount_rw_scale * dt;
+        let qvp =
+            self.cfg.mount_rw_std * mount_rw_scale * self.cfg.mount_rw_std * mount_rw_scale * dt;
         for i in 0..3 {
             self.cov[IDX_V + i][IDX_V + i] += qa;
             self.cov[IDX_P + i][IDX_P + i] += 0.25 * qa * dt * dt;
+            self.cov[IDX_P + i][IDX_V + i] += 0.5 * qa * dt;
+            self.cov[IDX_V + i][IDX_P + i] += 0.5 * qa * dt;
             self.cov[IDX_THETA + i][IDX_THETA + i] += qg;
             self.cov[IDX_BA + i][IDX_BA + i] += qba;
             self.cov[IDX_BG + i][IDX_BG + i] += qbg;
@@ -340,19 +351,18 @@ impl FejEskf {
         self.cov[IDX_BP][IDX_BP] += 0.04 * dt; // ambient weather jitter floor
         self.cov[IDX_BP_DOT][IDX_BP_DOT] += self.cfg.bp_dot_rw_std * self.cfg.bp_dot_rw_std * dt;
         self.cov[IDX_S_ODO][IDX_S_ODO] += self.cfg.s_odo_rw_std * self.cfg.s_odo_rw_std * dt;
-        self.cov[IDX_CLK_D][IDX_CLK_D] += self.cfg.clk_drift_rw_std * self.cfg.clk_drift_rw_std * dt;
+        self.cov[IDX_CLK_D][IDX_CLK_D] +=
+            self.cfg.clk_drift_rw_std * self.cfg.clk_drift_rw_std * dt;
 
         self.symmetrize_cov();
         self.prev_accel = accel_m;
         self.prev_gyro = gyro_m;
+        self.prev_dt = dt;
         self.has_prev_imu = true;
     }
 
     /// Exact finite-difference-verified NHC Jacobian (`2 × ERR_DIM`) and residual.
-    pub fn nhc_residual_and_jacobian(
-        &self,
-        gyro_m: Vec3,
-    ) -> ([f64; 2], [[f64; ERR_DIM]; 2]) {
+    pub fn nhc_residual_and_jacobian(&self, gyro_m: Vec3) -> ([f64; 2], [[f64; ERR_DIM]; 2]) {
         let r_np = self.q_np.to_mat3();
         let r_vp = self.q_vp.to_mat3();
         let v_p_p = r_np.transpose().mul_vec(self.v);
@@ -402,12 +412,14 @@ impl FejEskf {
             };
         }
         let (resid, h) = self.nhc_residual_and_jacobian(gyro_m);
-        let omega_z = (self.q_vp.to_mat3().mul_vec(gyro_m - self.b_g - self.tco_bg)).z.abs();
+        let omega_z = (self.q_vp.to_mat3().mul_vec(gyro_m - self.b_g - self.tco_bg))
+            .z
+            .abs();
         let lat_term = 0.04 * v_v.x.abs() * omega_z;
         let bank_term = 0.05 * accel_lat_abs;
-        let sig_y = (0.15 * 0.15 + lat_term * lat_term + bank_term * bank_term) * scale_r;
-        let sig_z = (0.12 * 0.12 + 0.08 * roughness_var.max(0.0)) * scale_r;
-        let r = [[sig_y, 0.0], [0.0, sig_z]];
+        let var_y = (0.15 * 0.15 + lat_term * lat_term + bank_term * bank_term) * scale_r;
+        let var_z = (0.12 * 0.12 + 0.08 * roughness_var.max(0.0)) * scale_r;
+        let r = [[var_y, 0.0], [0.0, var_z]];
         // Measurement is z = 0, so innovation ν = 0 - h(x) = -resid
         let nu = [-resid[0], -resid[1]];
         let (nis_val, ok) = self.update_linear::<2>(&h, &nu, &r, nis_gate);
@@ -449,7 +461,11 @@ impl FejEskf {
         for i in 0..3 {
             h[i][IDX_P + i] = 1.0;
         }
-        let nu = [meas_enu.x - self.p.x, meas_enu.y - self.p.y, meas_enu.z - self.p.z];
+        let nu = [
+            meas_enu.x - self.p.x,
+            meas_enu.y - self.p.y,
+            meas_enu.z - self.p.z,
+        ];
         self.update_linear::<3>(&h, &nu, &r_pos.0, nis_gate)
     }
 
@@ -459,12 +475,22 @@ impl FejEskf {
         for i in 0..3 {
             h[i][IDX_V + i] = 1.0;
         }
-        let nu = [meas_vel.x - self.v.x, meas_vel.y - self.v.y, meas_vel.z - self.v.z];
+        let nu = [
+            meas_vel.x - self.v.x,
+            meas_vel.y - self.v.y,
+            meas_vel.z - self.v.z,
+        ];
         self.update_linear::<3>(&h, &nu, &r_vel.0, nis_gate)
     }
 
     /// Differential barometric altitude update relative to anchored reference `(p_ref, z_ref)`.
-    pub fn update_baro_height(&mut self, rel_h_baro_m: f64, z_ref_m: f64, std_m: f64, nis_gate: f64) -> (f64, bool) {
+    pub fn update_baro_height(
+        &mut self,
+        rel_h_baro_m: f64,
+        z_ref_m: f64,
+        std_m: f64,
+        nis_gate: f64,
+    ) -> (f64, bool) {
         let mut h = [[0.0; ERR_DIM]; 1];
         h[0][IDX_P + 2] = 1.0;
         let nu = [(z_ref_m + rel_h_baro_m) - self.p.z];
@@ -473,7 +499,12 @@ impl FejEskf {
     }
 
     /// Optional vehicle speed sensor (OBD-II / Android Auto) in vehicle `+X_V` axis.
-    pub fn update_vehicle_speed(&mut self, speed_mps: f64, gyro_m: Vec3, std_mps: f64) -> (f64, bool) {
+    pub fn update_vehicle_speed(
+        &mut self,
+        speed_mps: f64,
+        gyro_m: Vec3,
+        std_mps: f64,
+    ) -> (f64, bool) {
         let r_np = self.q_np.to_mat3();
         let r_vp = self.q_vp.to_mat3();
         let v_v = self.vehicle_velocity_v(gyro_m);
@@ -490,7 +521,11 @@ impl FejEskf {
 
     /// Compute pre-fit NIS for a GNSS position measurement *without* updating state.
     pub fn gnss_pos_nis(&self, meas_enu: Vec3, r_pos: Mat3) -> f64 {
-        let nu = [meas_enu.x - self.p.x, meas_enu.y - self.p.y, meas_enu.z - self.p.z];
+        let nu = [
+            meas_enu.x - self.p.x,
+            meas_enu.y - self.p.y,
+            meas_enu.z - self.p.z,
+        ];
         let mut s = r_pos.0;
         for i in 0..3 {
             for j in 0..3 {
@@ -502,7 +537,11 @@ impl FejEskf {
 
     /// Compute pre-fit NIS for a GNSS velocity measurement *without* updating state.
     pub fn gnss_vel_nis(&self, meas_vel: Vec3, r_vel: Mat3) -> f64 {
-        let nu = [meas_vel.x - self.v.x, meas_vel.y - self.v.y, meas_vel.z - self.v.z];
+        let nu = [
+            meas_vel.x - self.v.x,
+            meas_vel.y - self.v.y,
+            meas_vel.z - self.v.z,
+        ];
         let mut s = r_vel.0;
         for i in 0..3 {
             for j in 0..3 {
@@ -640,6 +679,32 @@ impl FejEskf {
         self.b_clk_m += dx[IDX_CLK_B];
         self.b_clk_dot_mps += dx[IDX_CLK_D];
         self.dt_odo_s = clamp(self.dt_odo_s + dx[IDX_DT_ODO], -0.5, 0.5);
+        // Re-align FEJ attitude only if a large correction occurred on initial convergence
+        if dtheta.norm() > 0.2 {
+            self.fej_q_np = self.q_np;
+        }
+        // Full-matrix attitude reset Jacobian P ← G P Gᵀ for both `q_np` (δθ) and `q_vp` (δφ_VP).
+        self.apply_attitude_reset_jacobian(IDX_THETA, dtheta);
+        self.apply_attitude_reset_jacobian(IDX_PHI_VP, dphi_vp);
+        self.symmetrize_cov();
+    }
+
+    fn apply_attitude_reset_jacobian(&mut self, idx: usize, dtheta: Vec3) {
+        let g_mat = Mat3::IDENTITY.add_mat(dtheta.scale(-0.5).skew());
+        let g_t = g_mat.transpose();
+        for j in 0..ERR_DIM {
+            let v = [self.cov[idx][j], self.cov[idx + 1][j], self.cov[idx + 2][j]];
+            for r in 0..3 {
+                self.cov[idx + r][j] =
+                    g_mat.0[r][0] * v[0] + g_mat.0[r][1] * v[1] + g_mat.0[r][2] * v[2];
+            }
+        }
+        for row in self.cov.iter_mut() {
+            let v = [row[idx], row[idx + 1], row[idx + 2]];
+            for c in 0..3 {
+                row[idx + c] = v[0] * g_t.0[0][c] + v[1] * g_t.0[1][c] + v[2] * g_t.0[2][c];
+            }
+        }
     }
 
     fn symmetrize_cov(&mut self) {
@@ -752,7 +817,7 @@ impl ShadowPropagator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integrity::{ar1_vif, chi2_threshold, solution_separation_nested_3d, Chi2Alpha};
+    use crate::integrity::{Chi2Alpha, ar1_vif, chi2_threshold, solution_separation_nested_3d};
 
     #[test]
     fn nhc_jacobian_matches_finite_differences() {
@@ -769,7 +834,20 @@ mod tests {
         let eps = 1e-7;
 
         let mut max_err = 0.0_f64;
-        for col in [IDX_V, IDX_V + 1, IDX_V + 2, IDX_THETA, IDX_THETA + 1, IDX_THETA + 2, IDX_BG, IDX_BG + 1, IDX_BG + 2, IDX_PHI_VP, IDX_PHI_VP + 1, IDX_PHI_VP + 2] {
+        for col in [
+            IDX_V,
+            IDX_V + 1,
+            IDX_V + 2,
+            IDX_THETA,
+            IDX_THETA + 1,
+            IDX_THETA + 2,
+            IDX_BG,
+            IDX_BG + 1,
+            IDX_BG + 2,
+            IDX_PHI_VP,
+            IDX_PHI_VP + 1,
+            IDX_PHI_VP + 2,
+        ] {
             let mut dx = [0.0; ERR_DIM];
             dx[col] = eps;
             let mut e_p = eskf.clone();
@@ -788,7 +866,10 @@ mod tests {
             }
         }
         assert!(base[0].is_finite() && base[1].is_finite());
-        assert!(max_err < 1e-6, "H_NHC finite-diff max error too large: {max_err}");
+        assert!(
+            max_err < 1e-6,
+            "H_NHC finite-diff max error too large: {max_err}"
+        );
     }
 
     #[test]

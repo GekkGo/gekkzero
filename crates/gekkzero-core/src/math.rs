@@ -437,8 +437,7 @@ pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
 pub fn somigliana_gravity(lat_deg: f64, alt_m: f64) -> f64 {
     let s = libm::sin(lat_deg * DEG_TO_RAD);
     let s2 = s * s;
-    let g0 = 9.780_325_335_9 * (1.0 + 0.001_931_852_652_41 * s2)
-        / libm::sqrt(1.0 - WGS84_E2 * s2);
+    let g0 = 9.780_325_335_9 * (1.0 + 0.001_931_852_652_41 * s2) / libm::sqrt(1.0 - WGS84_E2 * s2);
     g0 * (1.0 - 3.155e-7 * alt_m)
 }
 
@@ -452,10 +451,19 @@ pub fn omega_ie_enu(lat_deg: f64) -> Vec3 {
 /// Virtual temperature (K) accounting for moisture (critical in Dubai summer humidity!).
 /// Uses Magnus-Tetens saturation vapor pressure.
 pub fn virtual_temperature_k(temp_c: f64, relative_humidity_pct: f64) -> f64 {
-    let t_k = temp_c + 273.15;
-    let rh = clamp(relative_humidity_pct, 0.0, 100.0) * 0.01;
+    let t_c = if temp_c.is_finite() {
+        clamp(temp_c, -100.0, 100.0)
+    } else {
+        15.0
+    };
+    let t_k = t_c + 273.15;
+    let rh = if relative_humidity_pct.is_finite() {
+        clamp(relative_humidity_pct, 0.0, 100.0) * 0.01
+    } else {
+        0.0
+    };
     // Saturation vapor pressure in hPa
-    let e_sat = 6.112 * libm::exp(17.67 * temp_c / (temp_c + 243.5));
+    let e_sat = 6.112 * libm::exp(17.67 * t_c / (t_c + 243.5));
     let e = rh * e_sat;
     // Specific humidity proxy assuming ~1013.25 hPa sea-level reference
     let p_ref = 1013.25;
@@ -521,14 +529,17 @@ impl EnuOrigin {
         let dz = ecef[2] - self.ecef0[2];
         Vec3::new(
             -self.sin_lon * dx + self.cos_lon * dy,
-            -self.sin_lat * self.cos_lon * dx - self.sin_lat * self.sin_lon * dy + self.cos_lat * dz,
+            -self.sin_lat * self.cos_lon * dx - self.sin_lat * self.sin_lon * dy
+                + self.cos_lat * dz,
             self.cos_lat * self.cos_lon * dx + self.cos_lat * self.sin_lon * dy + self.sin_lat * dz,
         )
     }
 
     pub fn enu_to_lla(&self, enu: Vec3) -> (f64, f64, f64) {
-        let dx = -self.sin_lon * enu.x - self.sin_lat * self.cos_lon * enu.y + self.cos_lat * self.cos_lon * enu.z;
-        let dy = self.cos_lon * enu.x - self.sin_lat * self.sin_lon * enu.y + self.cos_lat * self.sin_lon * enu.z;
+        let dx = -self.sin_lon * enu.x - self.sin_lat * self.cos_lon * enu.y
+            + self.cos_lat * self.cos_lon * enu.z;
+        let dy = self.cos_lon * enu.x - self.sin_lat * self.sin_lon * enu.y
+            + self.cos_lat * self.sin_lon * enu.z;
         let dz = self.cos_lat * enu.y + self.sin_lat * enu.z;
         ecef_to_lla(self.ecef0[0] + dx, self.ecef0[1] + dy, self.ecef0[2] + dz)
     }
