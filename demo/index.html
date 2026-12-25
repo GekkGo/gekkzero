@@ -1187,9 +1187,11 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     let wasm = null;
     let sim = null;
     let playing = true;
-    let manualTeleport = false, manualRamp = false, manualDrop = false;
     let lastTickMs = 0;
     let rafId = null;
+    let scrubTarget = null;
+    const INJECT_BUTTONS = { teleport: "injTeleport", ramp: "injRamp", drop: "injDrop" };
+    const $ = (id) => document.getElementById(id);
 
     function isDark() {
       return document.documentElement.getAttribute("data-theme") === "dark";
@@ -1217,14 +1219,22 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const u1 = Math.max(1e-7, rng()), u2 = rng();
       return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
     }
-    function clearManualFlags() {
-      manualTeleport = manualRamp = manualDrop = false;
-      document.getElementById("injTeleport").className = "";
-      document.getElementById("injRamp").className = "";
-      document.getElementById("injDrop").className = "";
+    // Manual injections in force at second `t`: the latest change made at or before it.
+    function injectionAt(t) {
+      return sim.changes.filter((c) => c.t <= t).pop();
+    }
+    function atEnd() {
+      return sim.displayT >= sim.dur;
+    }
+    function syncControls() {
+      $("playBtn").textContent = atEnd() ? "Replay" : playing ? "Pause" : "Play";
+      const inj = injectionAt(sim.displayT + 1);
+      for (const [key, id] of Object.entries(INJECT_BUTTONS)) {
+        $(id).className = !inj[key] ? "" : key === "drop" ? "jam-active" : "active";
+      }
     }
     function scheduleLoop() {
-      if (rafId === null && playing && wasm && sim && sim.tSec <= sim.dur) {
+      if (rafId === null && playing && sim && !atEnd()) {
         rafId = requestAnimationFrame(loop);
       }
     }
@@ -1266,8 +1276,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       }
     }
 
-    function resetSim({ runInitial = true } = {}) {
-      if (!wasm) return;
+    function initSim() {
       const kind = document.getElementById("scenarioSelect").value;
       const dur = kind === "tunnel" ? 110 : 75;
       wasm.gekkzero_init(1); // RawGnss tier
@@ -1276,25 +1285,54 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
         x: 0, y: 0, z: 0, yaw: 0.25, vx: 20 * Math.cos(0.25), vy: 20 * Math.sin(0.25),
         prevVx: 20 * Math.cos(0.25), prevVy: 20 * Math.sin(0.25), prevYaw: 0.25,
         rampOffX: 0,
-        gt: [], raw: [], est: [],
-        lastSol: null, lastTickUs: 0, displayT: 0,
+        gt: [], raw: [], est: [], sols: [], displayT: 0,
+        changes: [{ t: 0, teleport: false, ramp: false, drop: false }],
       };
-      lastTickMs = 0;
       document.getElementById("scrub").max = dur;
       document.getElementById("durLbl").textContent = dur + "s";
-      document.getElementById("scrub").value = 0;
       pushImuAndBaro(0, 1_000_000_000n, true);
-      if (runInitial) {
-        stepOneSecond();
-        render();
-        scheduleLoop();
+    }
+
+    function restart() {
+      if (!wasm) return;
+      initSim();
+      showSecond(0);
+      lastTickMs = 0;
+      scheduleLoop();
+    }
+
+    // Shows second `t`, simulating only the seconds that have not run yet.
+    function showSecond(t) {
+      while (sim.tSec <= t) stepOneSecond();
+      sim.displayT = t;
+      render();
+    }
+
+    // An injection starts at the next second. Seconds already shown keep the inputs they ran
+    // with; anything simulated after the displayed second is run again.
+    function toggleInjection(key) {
+      if (!sim) return;
+      if (atEnd()) {
+        $("hudLeft").textContent = "Run finished: scrub back or replay to inject";
+        return;
       }
+      const shown = sim.displayT, t = shown + 1;
+      const next = { ...injectionAt(t), t };
+      next[key] = !next[key];
+      // There is one fix per second, so it is either teleported or ramped.
+      if (next[key] && key === "teleport") next.ramp = false;
+      if (next[key] && key === "ramp") next.teleport = false;
+      const changes = sim.changes.filter((c) => c.t < t).concat(next);
+      if (sim.tSec > t) initSim();
+      sim.changes = changes;
+      showSecond(shown);
     }
 
     function stepOneSecond() {
       if (!wasm || !sim || sim.tSec > sim.dur) return;
       const { kind, rng } = sim;
       const t = sim.tSec;
+      const inj = injectionAt(t);
       const monoNs = BigInt(t + 1) * 1_000_000_000n;
       const tStart = performance.now();
 
@@ -1309,7 +1347,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       if (autoJam) {
         wasm.gekkzero_push_raw_gnss(monoNs, 22.0, 1, -13.0, 1.5, NaN, NaN, 0, NaN, 0);
         sim.raw.push(null);
-      } else if (autoTunnel || manualDrop) {
+      } else if (autoTunnel || inj.drop) {
         sim.raw.push(null);
       } else {
         let gx = sim.x + 1.5 * randn(rng), gy = sim.y + 1.5 * randn(rng), gz = sim.z + 2.5 * randn(rng);
@@ -1320,9 +1358,9 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
           agc = 34.8; cn0 = -6.5; mad = 6.2; raim = 32.0; hAcc = 12.0;
           gx = sim.x + 18 * randn(rng); gy = sim.y + 18 * randn(rng);
         }
-        if (manualTeleport || autoTel) {
+        if (inj.teleport || autoTel) {
           gx = sim.x + 5000; gy = sim.y + 2000; agc = 31.2; cn0 = 4.0; mad = 1.0; corr = 0.94; extDt = 8.0;
-        } else if (manualRamp || autoRamp) {
+        } else if (inj.ramp || autoRamp) {
           sim.rampOffX += 3.5;
           gx = sim.x + sim.rampOffX; gvx = sim.vx + 3.5;
           agc = 32.0; cn0 = 2.5; mad = 1.4; corr = 0.91; sep = 34.0;
@@ -1348,8 +1386,8 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const fl = (BigInt(wasm.gekkzero_last_fault_hi() >>> 0) << 32n) | BigInt(wasm.gekkzero_last_fault_lo() >>> 0);
       const err = Math.hypot(ex - sim.x, ey - sim.y);
       sim.est.push([ex, ey, st, hpl]);
-      sim.lastSol = { st, nm, hpl, hplOverbound, score, altMsl, brg, fl, err };
-      sim.displayT = t;
+      const sol = { st, nm, hpl, hplOverbound, score, altMsl, brg, fl, err };
+      sim.sols.push(sol);
 
       let ticks = 1;
       if (t < sim.dur) {
@@ -1361,10 +1399,8 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
         }
         ticks = 100;
       }
-      sim.lastTickUs = (performance.now() - tStart) * 1000 / ticks;
+      sol.tickUs = (performance.now() - tStart) * 1000 / ticks;
       sim.tSec = t + 1;
-      document.getElementById("scrub").value = String(t);
-      document.getElementById("timeLbl").textContent = t + "s";
     }
 
     function fmtNum(val, digits, suffix) {
@@ -1372,7 +1408,9 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     }
 
     function render() {
-      if (!wasm || !sim || !sim.lastSol) return;
+      if (!sim) return;
+      const n = sim.displayT + 1;
+      const gt = sim.gt.slice(0, n), raw = sim.raw.slice(0, n), est = sim.est.slice(0, n);
       const canvas = document.getElementById("mapCanvas");
       const dpr = window.devicePixelRatio || 1;
       const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -1389,12 +1427,12 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const fusedColor = isDark() ? "#eaeae7" : "#101010";
       const puckCore = isDark() ? "#111111" : "#ffffff";
 
-      const lastE = sim.est[sim.est.length - 1];
+      const lastE = est[n - 1];
       const safeEx = Number.isFinite(lastE[0]) ? lastE[0] : 0;
       const safeEy = Number.isFinite(lastE[1]) ? lastE[1] : 0;
       const safeHpl = Number.isFinite(lastE[3]) ? Math.max(0, lastE[3]) : 0;
       const lastHplPad = Math.min(220, safeHpl + 20);
-      const pts = sim.gt.concat(sim.est.map(e => [e[0], e[1]]));
+      const pts = gt.concat(est.map(e => [e[0], e[1]]));
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       for (const [px, py] of pts) {
         if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
@@ -1430,10 +1468,10 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
 
       ctx.setLineDash([5, 5]); ctx.strokeStyle = "#a1a1aa"; ctx.lineWidth = 2;
       ctx.beginPath();
-      sim.gt.forEach(([x, y], i) => { const [px, py] = toPx(x, y); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
+      gt.forEach(([x, y], i) => { const [px, py] = toPx(x, y); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
       ctx.stroke(); ctx.setLineDash([]);
 
-      for (const r of sim.raw) {
+      for (const r of raw) {
         if (!r || !Number.isFinite(r[0]) || !Number.isFinite(r[1])) continue;
         const [px, py] = toPx(r[0], r[1]);
         ctx.fillStyle = "rgba(220,38,38,0.68)";
@@ -1443,7 +1481,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       ctx.strokeStyle = fusedColor; ctx.lineWidth = 2.8;
       ctx.beginPath();
       let started = false;
-      for (const [x, y] of sim.est) {
+      for (const [x, y] of est) {
         if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
         const [px, py] = toPx(x, y);
         if (!started) { ctx.moveTo(px, py); started = true; } else { ctx.lineTo(px, py); }
@@ -1464,7 +1502,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       ctx.fillStyle = puckCore;
       ctx.beginPath(); ctx.arc(px, py, 2.2, 0, Math.PI * 2); ctx.fill();
 
-      const s = sim.lastSol;
+      const s = sim.sols[sim.displayT];
       const safeScore = Number.isFinite(s.score) ? Math.max(0, Math.min(1, s.score)) : 0;
       const modeName = MODES[s.nm] || "Initializing";
       document.getElementById("stateVal").textContent = stName;
@@ -1480,12 +1518,18 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       fill.style.width = Math.round(safeScore * 100) + "%";
       fill.style.background = safeScore > 0.6 ? "#dc2626" : safeScore > 0.35 ? "#d97706" : stateColorForTheme("Nominal");
       const overrides = [];
-      if (manualTeleport) overrides.push("MAN:SPOOF");
-      if (manualRamp) overrides.push("MAN:RAMP");
-      if (manualDrop) overrides.push("MAN:DROP");
-      const overrideSuffix = overrides.length ? ` · ${overrides.join("+")}` : "";
-      document.getElementById("hudLeft").textContent = `t = ${sim.displayT}s · ${sim.kind} · Raw ${sim.raw[sim.raw.length - 1] ? "ON" : "BLACKOUT"}${overrideSuffix}`;
-      document.getElementById("hudRight").textContent = `Loop tick avg (incl. JS): ${fmtNum(sim.lastTickUs, 1, " µs")}`;
+      const now = injectionAt(sim.displayT), next = injectionAt(n);
+      if (next.teleport) overrides.push("MAN:SPOOF");
+      if (next.ramp) overrides.push("MAN:RAMP");
+      if (next.drop) overrides.push("MAN:DROP");
+      const pending = Object.keys(INJECT_BUTTONS).some((k) => now[k] !== next[k]);
+      if (pending && !overrides.length) overrides.push("MAN:OFF");
+      const overrideSuffix = overrides.length ? ` · ${overrides.join("+")}${pending ? ` from t = ${n}s` : ""}` : "";
+      document.getElementById("hudLeft").textContent = `t = ${sim.displayT}s · ${sim.kind} · Raw ${raw[n - 1] ? "ON" : "BLACKOUT"}${overrideSuffix}`;
+      document.getElementById("hudRight").textContent = `Loop tick avg (incl. JS): ${fmtNum(s.tickUs, 1, " µs")}`;
+      document.getElementById("scrub").value = String(sim.displayT);
+      document.getElementById("timeLbl").textContent = sim.displayT + "s";
+      syncControls();
 
       const faultsBox = document.getElementById("faultsBox");
       const chipNodes = [];
@@ -1506,11 +1550,10 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
 
     function loop(ts) {
       rafId = null;
-      if (!playing || !wasm || !sim || sim.tSec > sim.dur) return;
+      if (!playing || atEnd()) return;
       const speed = Number(document.getElementById("speedSelect").value);
       if (lastTickMs === 0 || ts - lastTickMs >= 1000 / speed) {
-        stepOneSecond();
-        render();
+        showSecond(sim.displayT + 1);
         lastTickMs = ts;
       }
       scheduleLoop();
@@ -1523,7 +1566,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const { instance } = await WebAssembly.instantiate(bytes, {});
       wasm = instance.exports;
       document.getElementById("wasmStatus").textContent = `WASM · ${(bytes.byteLength / 1024).toFixed(1)} KiB`;
-      resetSim();
+      restart();
     }
 
     document.getElementById("themeBtn").onclick = () => {
@@ -1534,48 +1577,36 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       }
       render();
     };
-    document.getElementById("scenarioSelect").onchange = () => {
-      if (!wasm) return;
-      clearManualFlags();
-      resetSim();
-    };
-    document.getElementById("playBtn").onclick = (e) => {
-      playing = !playing;
-      e.target.textContent = playing ? "Pause" : "Play";
-      if (playing) {
-        lastTickMs = 0;
-        scheduleLoop();
-      } else {
-        stopLoop();
+    $("scenarioSelect").onchange = restart;
+    $("resetBtn").onclick = restart;
+    $("playBtn").onclick = () => {
+      if (!sim) return;
+      if (atEnd()) {
+        playing = true;
+        restart();
+        return;
       }
+      playing = !playing;
+      lastTickMs = 0;
+      if (playing) scheduleLoop(); else stopLoop();
+      syncControls();
     };
-    document.getElementById("resetBtn").onclick = () => {
-      if (!wasm) return;
-      clearManualFlags();
-      resetSim();
-    };
-    document.getElementById("scrub").oninput = (e) => {
-      if (!wasm) return;
+    $("scrub").oninput = (e) => {
+      if (!sim) return;
       playing = false;
-      document.getElementById("playBtn").textContent = "Play";
       stopLoop();
-      const target = Number(e.target.value);
-      resetSim({ runInitial: false });
-      while (sim.tSec <= target) stepOneSecond();
-      render();
+      const queued = scrubTarget !== null;
+      scrubTarget = Number(e.target.value);
+      if (queued) return; // one redraw per frame, however fast the pointer moves
+      requestAnimationFrame(() => {
+        const t = Math.min(scrubTarget, sim.dur);
+        scrubTarget = null;
+        showSecond(t);
+      });
     };
-    document.getElementById("injTeleport").onclick = (e) => {
-      manualTeleport = !manualTeleport;
-      e.target.className = manualTeleport ? "active" : "";
-    };
-    document.getElementById("injRamp").onclick = (e) => {
-      manualRamp = !manualRamp;
-      e.target.className = manualRamp ? "active" : "";
-    };
-    document.getElementById("injDrop").onclick = (e) => {
-      manualDrop = !manualDrop;
-      e.target.className = manualDrop ? "jam-active" : "";
-    };
+    for (const [key, id] of Object.entries(INJECT_BUTTONS)) {
+      $(id).onclick = () => toggleInjection(key);
+    }
     for (const btn of document.querySelectorAll(".copy-btn")) {
       btn.onclick = async () => {
         const el = document.getElementById(btn.dataset.copy);
