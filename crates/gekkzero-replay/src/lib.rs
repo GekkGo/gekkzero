@@ -5,6 +5,7 @@
 pub mod mcap_io;
 pub mod metrics;
 pub mod scenarios;
+mod wire;
 
 pub use mcap_io::{read_scenario_mcap, write_scenario_mcap};
 pub use metrics::{ScenarioScore, evaluate_scenario};
