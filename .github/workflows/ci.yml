@@ -8,36 +8,48 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown, thumbv7em-none-eabihf
           components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy (strict host + wasm32)
         run: |
-          cargo clippy --workspace --exclude gekkzero-wasm --all-targets -- -D warnings
-          cargo clippy --release --target wasm32-unknown-unknown -p gekkzero-wasm -- -D warnings
-          cargo clippy --release --target wasm32-unknown-unknown -p gekkzero-graph -- -D warnings
-      - name: Unit, integration & zero-alloc hot-path tests (debug + release)
+          cargo clippy --locked --workspace --exclude gekkzero-wasm --all-targets -- -D warnings
+          cargo clippy --locked --release --target wasm32-unknown-unknown -p gekkzero-wasm -p gekkzero-graph -- -D warnings
+      - name: Documentation
+        run: cargo doc --locked --workspace --exclude gekkzero-wasm --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Tests (debug + release)
         run: |
-          cargo test --workspace --exclude gekkzero-wasm
-          cargo test --workspace --exclude gekkzero-wasm --release
+          cargo test --locked --workspace --exclude gekkzero-wasm
+          cargo test --locked --workspace --exclude gekkzero-wasm --release
       - name: Benchmark quick suite (determinism & scorecard)
-        run: cargo run --release -p gekkzero-cli -- bench --verify-determinism
-      - name: Smoke test gekkzero-graphc and gekkzero-ffi release
+        run: cargo run --locked --release -p gekkzero-cli -- bench --verify-determinism
+      - name: Tile compiler smoke test
+        run: cargo run --locked --release -p gekkzero-graphc -- "$RUNNER_TEMP/ci_dubai.ggtile"
+      - name: C header and static library
         run: |
-          cargo run --release -p gekkzero-graphc -- /tmp/ci_dubai.ggtile
-          cargo build --release -p gekkzero-ffi
-          cat <<'EOF' > /tmp/c_hdr_check.c
+          cargo build --locked --release -p gekkzero-ffi
+          cat <<'EOF' > "$RUNNER_TEMP/c_hdr_check.c"
           #include <string.h>
           #include "gekkzero.h"
           int main(void) {
@@ -51,10 +63,48 @@ jobs:
             return rc == 0 ? 0 : 3;
           }
           EOF
-          cc -std=c11 -Wall -Wextra -Wpedantic -Icrates/gekkzero-ffi/include /tmp/c_hdr_check.c target/release/libgekkzero_ffi.a -lm -lpthread -ldl -o /tmp/c_hdr_check
-          /tmp/c_hdr_check
-          rm -f /tmp/ci_dubai.ggtile /tmp/c_hdr_check /tmp/c_hdr_check.c
-      - name: Build no_std core & WASM demo target
+          cc -std=c11 -Wall -Wextra -Wpedantic -Icrates/gekkzero-ffi/include "$RUNNER_TEMP/c_hdr_check.c" target/release/libgekkzero_ffi.a -lm -lpthread -ldl -o "$RUNNER_TEMP/c_hdr_check"
+          "$RUNNER_TEMP/c_hdr_check"
+      - name: Build for WebAssembly and bare metal
         run: |
-          cargo build --release --target wasm32-unknown-unknown -p gekkzero-wasm
-          cargo build --release --target wasm32-unknown-unknown -p gekkzero-graph
+          cargo build --locked --release --target wasm32-unknown-unknown -p gekkzero-wasm -p gekkzero-graph
+          cargo build --locked --release --target thumbv7em-none-eabihf -p gekkzero-core -p gekkzero-graph -p gekkzero-anti-spoof -p gekkzero-fusion
+
+  msrv:
+    name: Minimum supported Rust version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: sed -n 's/^rust-version = "\(.*\)"/version=\1/p' Cargo.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: |
+          cargo check --locked --workspace --exclude gekkzero-wasm --all-targets
+          cargo check --locked --target wasm32-unknown-unknown -p gekkzero-wasm
+
+  dependencies:
+    name: Dependencies (${{ matrix.checks }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        checks:
+          - bans licenses sources
+          - advisories
+    # A new advisory must not block unrelated pull requests.
+    continue-on-error: ${{ matrix.checks == 'advisories' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check ${{ matrix.checks }}
