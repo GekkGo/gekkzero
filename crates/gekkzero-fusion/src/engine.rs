@@ -20,6 +20,14 @@ use crate::baro::BaroTracker;
 use crate::calib::{MotionCueDetector, ThermalBiasSpline};
 use crate::reorder::ReorderQueue;
 
+/// Events stamped further than this ahead of `now` come from a wrong clock.
+const MAX_FUTURE_SKEW_NS: u64 = 1_000_000_000;
+/// An IMU timestamp this far behind the previous one is a clock restart, not a late sample.
+const IMU_CLOCK_RESTART_NS: u64 = 1_000_000_000;
+/// Assumed when a host reports an accuracy as unavailable.
+const UNKNOWN_POS_ACC_M: f32 = 50.0;
+const UNKNOWN_SPEED_ACC_MPS: f32 = 2.0;
+
 #[derive(Clone, Copy, Debug)]
 pub struct EngineConfig {
     pub capability_tier: CapabilityTier,
@@ -79,6 +87,8 @@ pub struct GekkZeroEngine {
     thermal_state: ThermalState,
     context_flags: u16,
     last_spoof_score: f32,
+    /// Events refused by [`GekkZeroEngine::push_event`].
+    pub rejected_count: u64,
 }
 
 impl GekkZeroEngine {
@@ -110,6 +120,7 @@ impl GekkZeroEngine {
             thermal_state: ThermalState::Nominal,
             context_flags: 0,
             last_spoof_score: 0.0,
+            rejected_count: 0,
         }
     }
 
@@ -131,35 +142,51 @@ impl GekkZeroEngine {
     }
 
     /// Push any sensor event into the bounded monotonic reorder buffer.
+    ///
+    /// Returns `false` (and counts it in `rejected_count`) if the event carries non-finite or
+    /// impossible values: a single one would turn the filter state into NaN for good.
     #[inline]
-    pub fn push_event(&mut self, ev: SensorEvent) {
+    pub fn push_event(&mut self, ev: SensorEvent) -> bool {
+        if !ev.is_plausible() {
+            self.rejected_count = self.rejected_count.saturating_add(1);
+            return false;
+        }
         self.reorder.push(ev);
+        true
+    }
+
+    /// Process buffered events stamped at or before `cutoff_ns` without building a solution.
+    pub fn drain_until(&mut self, cutoff_ns: u64) {
+        while let Some(ev) = self.reorder.pop_ready(cutoff_ns) {
+            self.process_event(ev);
+        }
     }
 
     /// Drain all events up to `now_mono_ns - reorder_window_ns` and emit updated solution.
     pub fn step(&mut self, now_mono_ns: u64) -> PositionSolution {
-        let cutoff = now_mono_ns.saturating_sub(self.cfg.reorder_window_ns);
-        while let Some(ev) = self.reorder.pop_ready(cutoff) {
-            self.process_event(ev);
-        }
+        self.advance(
+            now_mono_ns,
+            now_mono_ns.saturating_sub(self.cfg.reorder_window_ns),
+        )
+    }
+
+    /// Immediately flush every buffered event (used by deterministic batch replays).
+    pub fn flush(&mut self, now_mono_ns: u64) -> PositionSolution {
+        self.advance(now_mono_ns, u64::MAX)
+    }
+
+    fn advance(&mut self, now_mono_ns: u64, cutoff_ns: u64) -> PositionSolution {
+        self.reorder
+            .discard_after(now_mono_ns.saturating_add(MAX_FUTURE_SKEW_NS));
+        self.drain_until(cutoff_ns);
         self.fsm.on_tick(now_mono_ns);
         if self.fsm.state == IntegrityState::JammedDenied {
             self.anti_spoof.decay_outage(0.01);
         }
         let cb = self.pending_continuity_break;
         self.pending_continuity_break = false;
-        self.build_solution(now_mono_ns, cb)
-    }
-
-    /// Immediately flush every buffered event (used by deterministic batch replays).
-    pub fn flush(&mut self, now_mono_ns: u64) -> PositionSolution {
-        while let Some(ev) = self.reorder.pop_ready(u64::MAX) {
-            self.process_event(ev);
-        }
-        self.fsm.on_tick(now_mono_ns);
-        let cb = self.pending_continuity_break;
-        self.pending_continuity_break = false;
-        self.build_solution(now_mono_ns, cb)
+        self.last_solution = self.build_solution(now_mono_ns, cb);
+        self.last_solution
     }
 
     fn process_event(&mut self, ev: SensorEvent) {
@@ -175,6 +202,10 @@ impl GekkZeroEngine {
     }
 
     fn handle_imu(&mut self, s: &ImuSample) {
+        // Late or duplicate sample: that interval has already been integrated.
+        if s.mono_ns <= self.last_imu_ns && self.last_imu_ns - s.mono_ns < IMU_CLOCK_RESTART_NS {
+            return;
+        }
         let accel = Vec3::from_array(s.accel_mps2);
         let gyro = Vec3::from_array(s.gyro_rad_s);
         let dt = if self.last_imu_ns == 0 {
@@ -317,6 +348,7 @@ impl GekkZeroEngine {
     }
 
     fn handle_gnss(&mut self, g: &GnssFix) {
+        let g = &with_known_accuracies(*g);
         if g.is_accessory_gnss {
             self.context_flags |= context_flags::ACCESSORY_GNSS;
         } else {
@@ -719,6 +751,27 @@ impl GekkZeroEngine {
     }
 }
 
+/// Hosts report a missing accuracy as `0` (Android), a negative number (iOS) or NaN. Each of them
+/// would be clamped to the *best* accuracy, so substitute a poor one.
+fn with_known_accuracies(mut g: GnssFix) -> GnssFix {
+    let known = |acc: f32| acc.is_finite() && acc > 0.0;
+    if !known(g.h_acc_m) {
+        g.h_acc_m = UNKNOWN_POS_ACC_M;
+    }
+    if !known(g.v_acc_m) {
+        g.v_acc_m = UNKNOWN_POS_ACC_M;
+    }
+    // On iOS a negative speed accuracy marks the velocity itself as invalid.
+    if g.speed_acc_mps < 0.0 || g.vel_enu_mps.iter().any(|v| !v.is_finite()) {
+        g.has_velocity = false;
+        g.vel_enu_mps = [0.0; 3];
+    }
+    if !known(g.speed_acc_mps) {
+        g.speed_acc_mps = UNKNOWN_SPEED_ACC_MPS;
+    }
+    g
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -906,5 +959,136 @@ mod tests {
             saw_cusum,
             "Disguised 2 m/s carry-off bypassed Layer 4 CUSUM inside DegradedMultipath!"
         );
+    }
+
+    const T0: u64 = 1_000_000_000;
+    const TICK: u64 = 10_000_000;
+
+    fn level_imu(mono_ns: u64) -> ImuSample {
+        ImuSample {
+            mono_ns,
+            accel_mps2: [0.0, 0.0, 9.7897],
+            gyro_rad_s: [0.0; 3],
+            die_temp_c: 35.0,
+        }
+    }
+
+    /// Genuine fix of a car `east_m` east of the origin, heading east at 20 m/s.
+    fn east_fix(mono_ns: u64, east_m: f64) -> GnssFix {
+        let (lat_deg, lon_deg, alt_ellipsoid_m) =
+            EnuOrigin::new(25.20, 55.27, -17.2).enu_to_lla(Vec3::new(east_m, 0.0, 0.0));
+        GnssFix {
+            mono_ns,
+            utc_ns: mono_ns,
+            lat_deg,
+            lon_deg,
+            alt_ellipsoid_m,
+            h_acc_m: 3.0,
+            v_acc_m: 5.0,
+            vel_enu_mps: [20.0, 0.0, 0.0],
+            speed_acc_mps: 0.4,
+            has_velocity: true,
+            is_mock_or_simulated: false,
+            is_accessory_gnss: false,
+            ext_time_delta_s: f32::NAN,
+        }
+    }
+
+    fn east_m(sol: &PositionSolution) -> f64 {
+        EnuOrigin::new(25.20, 55.27, -17.2)
+            .lla_to_enu(sol.lat_deg, sol.lon_deg, sol.alt_ellipsoid_m)
+            .x
+    }
+
+    /// Drive east at 20 m/s for `ticks` × 10 ms with 1 Hz fixes; returns the last tick's time.
+    fn drive_east(eng: &mut GekkZeroEngine, ticks: u64) -> u64 {
+        for k in 0..ticks {
+            let t = T0 + k * TICK;
+            eng.push_event(SensorEvent::Imu(level_imu(t)));
+            if k % 100 == 0 {
+                eng.push_event(SensorEvent::Gnss(east_fix(t, k as f64 * 0.2)));
+            }
+            eng.step(t);
+        }
+        T0 + (ticks - 1) * TICK
+    }
+
+    #[test]
+    fn invalid_samples_are_refused_and_never_poison_the_state() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        let t = drive_east(&mut eng, 500);
+        let mut refused = 0;
+        for bad in [f64::NAN, f64::INFINITY, 1e300] {
+            let mut imu = level_imu(t);
+            imu.accel_mps2[0] = bad;
+            assert!(!eng.push_event(SensorEvent::Imu(imu)));
+            let mut fix = east_fix(t, 100.0);
+            fix.lat_deg = bad;
+            assert!(!eng.push_event(SensorEvent::Gnss(fix)));
+            refused += 2;
+        }
+        let mut fix = east_fix(t, 100.0);
+        fix.h_acc_m = -1.0; // iOS: latitude and longitude are invalid
+        assert!(!eng.push_event(SensorEvent::Gnss(fix)));
+        assert_eq!(eng.rejected_count, refused + 1);
+
+        // An invalid velocity must neither discard nor poison the position it came with.
+        let mut fix = east_fix(t, 99.8);
+        fix.vel_enu_mps[0] = f32::NAN;
+        assert!(eng.push_event(SensorEvent::Gnss(fix)));
+        let sol = eng.flush(t);
+        assert!((east_m(&sol) - 99.8).abs() < 1.0);
+        assert!(sol.hpl_m > 1.0);
+        assert_eq!(sol.integrity, IntegrityState::Nominal);
+    }
+
+    #[test]
+    fn unavailable_accuracy_is_treated_as_poor_not_perfect() {
+        for missing in [0.0, f32::NAN, f32::INFINITY] {
+            let mut fix = east_fix(T0, 0.0);
+            fix.h_acc_m = missing;
+            fix.v_acc_m = missing;
+            fix.speed_acc_mps = missing;
+            let g = with_known_accuracies(fix);
+            assert!(g.h_acc_m >= 50.0 && g.v_acc_m >= 50.0 && g.speed_acc_mps >= 2.0);
+            assert!(g.has_velocity);
+        }
+        let mut fix = east_fix(T0, 0.0);
+        fix.speed_acc_mps = -1.0;
+        assert!(!with_known_accuracies(fix).has_velocity);
+    }
+
+    #[test]
+    fn late_imu_samples_are_not_integrated_twice() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        let start = drive_east(&mut eng, 501);
+        for k in 1..=1_000 {
+            let t = start + k * TICK;
+            eng.push_event(SensorEvent::Imu(level_imu(t)));
+            if k % 10 == 0 {
+                eng.push_event(SensorEvent::Imu(level_imu(t - 200_000_000)));
+            }
+            eng.step(t);
+        }
+        let east = east_m(&eng.flush(start + 1_000 * TICK));
+        assert!((east - 300.0).abs() < 1.0, "east={east}");
+    }
+
+    #[test]
+    fn stream_on_a_wrong_clock_cannot_evict_valid_samples() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        for k in 0..2_000u64 {
+            let t = T0 + k * TICK;
+            eng.push_event(SensorEvent::Imu(level_imu(t)));
+            eng.push_event(SensorEvent::Imu(level_imu(t + 3_600_000_000_000)));
+            if k % 100 == 0 {
+                eng.push_event(SensorEvent::Gnss(east_fix(t, k as f64 * 0.2)));
+            }
+            let sol = eng.step(t);
+            assert_eq!(eng.last_solution().mono_ns, t);
+            if k > 100 {
+                assert_eq!(sol.integrity, IntegrityState::Nominal, "k={k}");
+            }
+        }
     }
 }

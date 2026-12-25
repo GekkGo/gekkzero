@@ -583,7 +583,8 @@ pub fn invert_spd_small<const M: usize>(a: &[[f64; M]; M]) -> Option<[[f64; M]; 
                 sum -= l[i][k] * l[j][k];
             }
             if i == j {
-                if sum <= 1e-18 {
+                // Written so that a NaN pivot is rejected too.
+                if !(sum > 1e-18 && sum.is_finite()) {
                     return None;
                 }
                 l[i][j] = libm::sqrt(sum);
