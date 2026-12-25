@@ -247,49 +247,68 @@ impl TileHeaderV2 {
         })
     }
 
-    /// Validate archive section bounds plus strictly ascending, unique `RootDirEntry::cell_id`s.
+    /// Check that every section lies inside the archive without overlapping another, and that the root
+    /// directory is strictly ascending with every tile inside `tile_data`, apart from the others and,
+    /// if raw, on a 64-byte boundary. Contents are not checked: see [`Self::verify_digest`].
     pub fn validate_archive(&self, archive: &[u8]) -> bool {
-        let Some(dir_start) = usize::try_from(self.root_dir_off).ok() else {
+        let sections = [
+            (0, GGTILE_HEADER_LEN as u64),
+            (self.root_dir_off, self.root_dir_len),
+            (self.leaf_dir_off, self.leaf_dir_len),
+            (self.meta_cbor_off, self.meta_cbor_len),
+            (self.dict_off, self.dict_len),
+            (self.tile_data_off, self.tile_data_len),
+        ];
+        for (i, &(off, len)) in sections.iter().enumerate() {
+            if len > 0
+                && (section(archive, off, len).is_none()
+                    || sections[..i].iter().any(|&s| overlap(s, (off, len))))
+            {
+                return false;
+            }
+        }
+        let Some(dir) = section(archive, self.root_dir_off, self.root_dir_len) else {
             return false;
         };
-        let Some(dir_len) = usize::try_from(self.root_dir_len).ok() else {
-            return false;
-        };
-        let Some(dir_end) = dir_start.checked_add(dir_len) else {
-            return false;
-        };
-        if dir_end > archive.len() || dir_len % ROOT_DIR_ENTRY_LEN != 0 {
+        if dir.len() % ROOT_DIR_ENTRY_LEN != 0 {
             return false;
         }
-        let Some(td_end) = self.tile_data_off.checked_add(self.tile_data_len) else {
-            return false;
+        let entries = || {
+            dir.chunks_exact(ROOT_DIR_ENTRY_LEN)
+                .filter_map(RootDirEntry::decode)
         };
-        if usize::try_from(td_end)
-            .map(|e| e > archive.len())
-            .unwrap_or(true)
-        {
-            return false;
-        }
-        let dir = &archive[dir_start..dir_end];
         let mut prev_id: Option<u64> = None;
-        for chunk in dir.chunks_exact(ROOT_DIR_ENTRY_LEN) {
-            let Some(entry) = RootDirEntry::decode(chunk) else {
+        for (i, e) in entries().enumerate() {
+            let tile = (e.rel_off, u64::from(e.len));
+            if prev_id.is_some_and(|p| e.cell_id <= p)
+                || !e
+                    .rel_off
+                    .checked_add(tile.1)
+                    .is_some_and(|end| end <= self.tile_data_len)
+                || (self.compression == 0 && e.rel_off % 64 != 0)
+                || entries()
+                    .take(i)
+                    .any(|o| overlap((o.rel_off, u64::from(o.len)), tile))
+            {
                 return false;
-            };
-            if let Some(p) = prev_id {
-                if entry.cell_id <= p {
-                    return false;
-                }
             }
-            let Some(rel_end) = entry.rel_off.checked_add(entry.len as u64) else {
-                return false;
-            };
-            if rel_end > self.tile_data_len {
-                return false;
-            }
-            prev_id = Some(entry.cell_id);
+            prev_id = Some(e.cell_id);
         }
         true
+    }
+
+    /// Recompute `content_digest` over `root_dir || tile_data`. This reads the whole archive, so run
+    /// it once after a download. `None` means it cannot be checked: the archive carries no digest
+    /// (all zeros), uses BLAKE3, which this crate does not implement, or has sections out of bounds.
+    ///
+    /// The FNV-1a digest finds corruption. It does not protect against a deliberate change.
+    pub fn verify_digest(&self, archive: &[u8]) -> Option<bool> {
+        if self.digest_algo != digest_algo::NONE_OR_DEV_FNV1A256 || self.content_digest == [0; 32] {
+            return None;
+        }
+        let dir = section(archive, self.root_dir_off, self.root_dir_len)?;
+        let tiles = section(archive, self.tile_data_off, self.tile_data_len)?;
+        Some(fnv1a_256(&[dir, tiles]) == self.content_digest)
     }
 
     /// Zero-alloc binary search in the archive's sorted root directory for raw (`compression == 0`) tiles.
@@ -424,6 +443,31 @@ impl EdgeRecordV2 {
     }
 }
 
+/// `digest_algo = 0`: four 64-bit FNV-1a lanes with different offsets over the concatenated `sections`.
+pub fn fnv1a_256(sections: &[&[u8]]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    for (lane, chunk) in out.chunks_exact_mut(8).enumerate() {
+        let mut h = 0xcbf2_9ce4_8422_2325u64 ^ (lane as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        for &b in sections.iter().copied().flatten() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        chunk.copy_from_slice(&h.to_le_bytes());
+    }
+    out
+}
+
+fn section(archive: &[u8], off: u64, len: u64) -> Option<&[u8]> {
+    let start = usize::try_from(off).ok()?;
+    let end = usize::try_from(off.checked_add(len)?).ok()?;
+    archive.get(start..end)
+}
+
+/// Whether two `(offset, length)` ranges that do not wrap share a byte.
+fn overlap(a: (u64, u64), b: (u64, u64)) -> bool {
+    a.0 < b.0 + b.1 && b.0 < a.0 + a.1 && a.1 > 0 && b.1 > 0
+}
+
 #[inline]
 fn u64_le(s: &[u8]) -> u64 {
     u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]])
@@ -478,32 +522,33 @@ mod tests {
         overlap[64..72].copy_from_slice(&128_u64.to_le_bytes());
         assert!(TileHeaderV2::decode(&overlap).is_none());
 
-        // Validate root dir sort/uniqueness & rel_off+len <= tile_data_len
-        let mut archive = [0u8; 256];
+        // Validate root dir sort/uniqueness, tile bounds, alignment and overlap
+        let mut archive = [0u8; 320];
         let mut h2 = hdr;
         h2.root_dir_len = 48;
-        h2.tile_data_len = 64;
+        h2.tile_data_len = 128;
         h2.encode((&mut archive[0..128]).try_into().unwrap());
-        let e0 = RootDirEntry {
-            cell_id: 10,
-            rel_off: 0,
-            len: 32,
-            flags: 0,
+        let mut set = |i: usize, cell_id, rel_off, len| {
+            let e = RootDirEntry {
+                cell_id,
+                rel_off,
+                len,
+                flags: 0,
+            };
+            e.encode((&mut archive[128 + 24 * i..][..24]).try_into().unwrap());
+            let dec = TileHeaderV2::decode(&archive).unwrap();
+            (
+                dec.validate_archive(&archive),
+                dec.lookup_tile_slice(&archive, 20).map(<[u8]>::len),
+            )
         };
-        let e1 = RootDirEntry {
-            cell_id: 20,
-            rel_off: 32,
-            len: 32,
-            flags: 0,
-        };
-        e0.encode((&mut archive[128..152]).try_into().unwrap());
-        e1.encode((&mut archive[152..176]).try_into().unwrap());
-        let dec = TileHeaderV2::decode(&archive).unwrap();
-        assert!(dec.validate_archive(&archive));
-        assert_eq!(dec.lookup_tile_slice(&archive, 20).unwrap().len(), 32);
-        // Unsorted duplicate rejected
-        e0.encode((&mut archive[152..176]).try_into().unwrap());
-        assert!(!dec.validate_archive(&archive));
+        set(0, 10, 0, 32);
+        assert_eq!(set(1, 20, 64, 32), (true, Some(32)));
+        assert_eq!(set(1, 20, 64, 65), (false, None)); // Past the end of tile_data
+        assert_eq!(set(1, 20, u64::MAX, 32), (false, None)); // Offset wraps
+        assert!(!set(1, 20, 32, 32).0); // Unaligned raw tile
+        assert!(!set(1, 20, 0, 32).0); // Overlaps the first tile
+        assert!(!set(1, 10, 64, 32).0); // Duplicate cell
 
         let edge = EdgeRecordV2 {
             u_node: 12,
@@ -529,5 +574,44 @@ mod tests {
         assert_eq!(ed, edge);
         assert!((ed.bearing_start_deg() - 90.0).abs() < 1e-6);
         assert!(ed.yaw_enu_start_rad().abs() < 1e-6);
+    }
+
+    #[test]
+    fn sections_outside_the_archive_or_overlapping_are_rejected() {
+        let mut hdr = TileHeaderV2 {
+            version: GGTILE_VERSION,
+            flags: 0,
+            crs_flags: 0,
+            tile_scheme: 0,
+            compression: 0,
+            digest_algo: digest_algo::NONE_OR_DEV_FNV1A256,
+            root_dir_off: 128,
+            root_dir_len: 0,
+            leaf_dir_off: 128,
+            leaf_dir_len: 16,
+            meta_cbor_off: 144,
+            meta_cbor_len: 16,
+            tile_data_off: 192,
+            tile_data_len: 64,
+            dict_off: 160,
+            dict_len: 32,
+            content_digest: [0; 32],
+        };
+        let archive = [0u8; 256];
+        assert!(hdr.validate_archive(&archive));
+        assert!(!hdr.validate_archive(&archive[..255]));
+        for (off, len) in [
+            (200, 57),         // One byte past the end
+            (1 << 40, 1),      // Far past the end
+            (u64::MAX - 1, 8), // Wraps
+            (127, 1),          // In the header
+            (255, 1),          // In the tile data
+            (159, 1),          // In another optional section
+        ] {
+            let good = hdr;
+            (hdr.dict_off, hdr.dict_len) = (off, len);
+            assert!(!hdr.validate_archive(&archive), "dict at {off}+{len}");
+            hdr = good;
+        }
     }
 }

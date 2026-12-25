@@ -15,7 +15,7 @@
 use gekkzero_graph::{
     EDGE_RECORD_V2_LEN, EdgeRecordV2, EdgeStructure, GGTILE_HEADER_LEN, GGTILE_VERSION,
     NODE_RECORD_LEN, NodeType, ROOT_DIR_ENTRY_LEN, RootDirEntry, TILE_HEADER_LEN, TileHeaderV2,
-    TileNode, TileView, digest_algo, edge_flags, lat_lon_to_s2_hilbert,
+    TileNode, TileView, digest_algo, edge_flags, fnv1a_256, lat_lon_to_s2_hilbert,
 };
 
 const MAX_I16_COORD_M: f64 = 1638.35;
@@ -320,10 +320,7 @@ pub fn compile_single_tile(
     entry.encode(&mut dir_bytes);
 
     // Explicitly labeled non-crypto dev digest over directory + tile payload.
-    let mut digest_input = Vec::with_capacity(dir_bytes.len() + tile.len());
-    digest_input.extend_from_slice(&dir_bytes);
-    digest_input.extend_from_slice(&tile);
-    let content_digest = fnv1a_256(&digest_input);
+    let content_digest = fnv1a_256(&[&dir_bytes, &tile]);
 
     let hdr = TileHeaderV2 {
         version: GGTILE_VERSION,
@@ -464,20 +461,6 @@ pub fn build_dubai_demo_corridor() -> (Vec<u8>, Vec<u8>, QaReport) {
         },
     ];
     compile_single_tile(25.20, 55.27, -20.0, &nodes, &edges).expect("demo corridor valid")
-}
-
-fn fnv1a_256(data: &[u8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for lane in 0..4u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325u64 ^ lane.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        for &b in data {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-        let li = lane as usize;
-        out[li * 8..(li + 1) * 8].copy_from_slice(&h.to_le_bytes());
-    }
-    out
 }
 
 #[inline]
