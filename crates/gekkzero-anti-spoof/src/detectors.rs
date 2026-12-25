@@ -339,11 +339,15 @@ impl LayerState {
     }
 
     /// Evaluate PVT fix across Layers 0, 3, 4, and 5 (runs on ALL platforms incl. iOS!).
+    ///
+    /// `fix_enu` is the position at `fix.mono_ns`; `vel_enu` and the statistics are those at the
+    /// filter's epoch, which is later if the fix was delivered late.
     #[allow(clippy::too_many_arguments)]
     pub fn eval_gnss_fix(
         &mut self,
         fix: &GnssFix,
         fix_enu: Vec3,
+        vel_enu: Vec3,
         pos_nis: f64,
         vel_nis: Option<f64>,
         shadow_vel: Option<(Vec3, f64)>,
@@ -429,8 +433,8 @@ impl LayerState {
         if fix.has_velocity {
             if let Some((sv, s_std)) = shadow_vel {
                 let sigma = s_std.max(fix.speed_acc_mps.max(0.5) as f64);
-                let ex = ((fix.vel_enu_mps[0] as f64) - sv.x) / sigma;
-                let ey = ((fix.vel_enu_mps[1] as f64) - sv.y) / sigma;
+                let ex = (vel_enu.x - sv.x) / sigma;
+                let ey = (vel_enu.y - sv.y) / sigma;
                 let (_, tx) = self.vel_cusum_x.update(ex);
                 let (_, ty) = self.vel_cusum_y.update(ey);
                 if tx || ty {

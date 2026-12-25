@@ -4,7 +4,7 @@
 use gekkzero_anti_spoof::{
     AntiSpoofConfig, DetectorEvidence, LayerState, RecoveryConfig, TrustFsm,
 };
-use gekkzero_core::eskf::{EskfConfig, FejEskf, ShadowPropagator};
+use gekkzero_core::eskf::{EskfConfig, FejEskf, ShadowPropagator, max_horizontal_std};
 use gekkzero_core::integrity::Chi2Alpha;
 use gekkzero_core::integrity::chi2_threshold;
 use gekkzero_core::math::{
@@ -18,12 +18,15 @@ use gekkzero_core::types::{
 
 use crate::baro::BaroTracker;
 use crate::calib::{MotionCueDetector, ThermalBiasSpline};
+use crate::history::MotionHistory;
 use crate::reorder::ReorderQueue;
 
 /// Events stamped further than this ahead of `now` come from a wrong clock.
 const MAX_FUTURE_SKEW_NS: u64 = 1_000_000_000;
-/// An IMU timestamp this far behind the previous one is a clock restart, not a late sample.
-const IMU_CLOCK_RESTART_NS: u64 = 1_000_000_000;
+/// Without IMU samples for longer than this, the motion in between is unknown.
+const MAX_IMU_GAP_NS: u64 = 500_000_000;
+/// Older fixes are leftovers, such as Android's last known location.
+const MAX_FIX_AGE_NS: u64 = 10_000_000_000;
 /// The local tangent plane follows the vehicle once it is this far from the plane's origin.
 const RECENTRE_M: f64 = 1_000.0;
 /// Assumed when a host reports an accuracy as unavailable.
@@ -73,7 +76,12 @@ pub struct GekkZeroEngine {
     pub thermal_spline: ThermalBiasSpline,
     pub motion_cue: MotionCueDetector,
     origin: Option<EnuOrigin>,
-    last_imu_ns: u64,
+    /// Epoch of the filter state: the last IMU sample, or the end of a bridged gap.
+    state_ns: u64,
+    last_advance_ns: u64,
+    history: MotionHistory,
+    /// `(mono_ns, utc_ns)` of the last trusted fix.
+    utc_anchor: Option<(u64, u64)>,
     last_gyro: Vec3,
     last_accel: Vec3,
     last_baro_rel_h: Option<(u64, f64)>, // (mono_ns, rel_h)
@@ -106,7 +114,10 @@ impl GekkZeroEngine {
             thermal_spline: ThermalBiasSpline::new(),
             motion_cue: MotionCueDetector::new(),
             origin: None,
-            last_imu_ns: 0,
+            state_ns: 0,
+            last_advance_ns: 0,
+            history: MotionHistory::new(0),
+            utc_anchor: None,
             last_gyro: Vec3::ZERO,
             last_accel: Vec3::new(0.0, 0.0, 9.7897),
             last_baro_rel_h: None,
@@ -178,13 +189,27 @@ impl GekkZeroEngine {
     }
 
     fn advance(&mut self, now_mono_ns: u64, cutoff_ns: u64) -> PositionSolution {
+        if now_mono_ns.saturating_add(MAX_FUTURE_SKEW_NS) < self.last_advance_ns {
+            // The monotonic clock went back: another boot or another recording. Every timer and
+            // the state itself belong to a time that is still to come.
+            let host_flags = context_flags::TRANSIT_AMBIGUITY | context_flags::THERMAL_SHEDDING;
+            *self = Self {
+                rejected_count: self.rejected_count,
+                reorder: self.reorder.clone(),
+                thermal_state: self.thermal_state,
+                context_flags: self.context_flags & host_flags,
+                ..Self::new(self.cfg)
+            };
+        }
+        let elapsed_s = now_mono_ns.saturating_sub(self.last_advance_ns) as f64 * 1e-9;
+        self.last_advance_ns = now_mono_ns;
         self.reorder
             .discard_after(now_mono_ns.saturating_add(MAX_FUTURE_SKEW_NS));
         self.drain_until(cutoff_ns);
         self.recentre();
         self.fsm.on_tick(now_mono_ns);
         if self.fsm.state == IntegrityState::JammedDenied {
-            self.anti_spoof.decay_outage(0.01);
+            self.anti_spoof.decay_outage(elapsed_s);
         }
         let cb = self.pending_continuity_break;
         self.pending_continuity_break = false;
@@ -256,18 +281,20 @@ impl GekkZeroEngine {
     }
 
     fn handle_imu(&mut self, s: &ImuSample) {
-        // Late or duplicate sample: that interval has already been integrated.
-        if s.mono_ns <= self.last_imu_ns && self.last_imu_ns - s.mono_ns < IMU_CLOCK_RESTART_NS {
+        // Late or duplicate sample: that interval has already been integrated or bridged.
+        if s.mono_ns <= self.state_ns {
             return;
         }
         let accel = Vec3::from_array(s.accel_mps2);
         let gyro = Vec3::from_array(s.gyro_rad_s);
-        let dt = if self.last_imu_ns == 0 {
-            0.01
+        let gap = s.mono_ns - self.state_ns > MAX_IMU_GAP_NS;
+        let dt = if gap {
+            self.bridge_gap(s.mono_ns);
+            0.0
         } else {
-            (s.mono_ns.saturating_sub(self.last_imu_ns)) as f64 * 1e-9
+            (s.mono_ns - self.state_ns) as f64 * 1e-9
         };
-        self.last_imu_ns = s.mono_ns;
+        self.state_ns = s.mono_ns;
         self.last_accel = accel;
         self.last_gyro = gyro;
 
@@ -312,7 +339,10 @@ impl GekkZeroEngine {
             MountMode::PocketOrBag => 8.0,
             MountMode::HandheldDetached => 20.0,
         };
+        let (p, v) = (self.eskf.p, self.eskf.v);
         self.eskf.propagate_imu(accel, gyro, dt, mount_rw_scale);
+        self.history
+            .advance(s.mono_ns, self.eskf.p - p, self.eskf.v - v);
         self.shadow.propagate(accel, gyro, dt);
 
         if stationary && (self.context_flags & context_flags::TRANSIT_AMBIGUITY) == 0 {
@@ -349,6 +379,19 @@ impl GekkZeroEngine {
         if self.fsm.state == IntegrityState::Nominal && self.shadow.needs_refresh() {
             self.shadow.sync_from(&self.eskf);
         }
+    }
+
+    /// No IMU data until `mono_ns`: the vehicle moved on, so neither its position nor its
+    /// uncertainty may stand still.
+    fn bridge_gap(&mut self, mono_ns: u64) {
+        if self.eskf.initialized {
+            let p = self.eskf.p;
+            self.eskf
+                .coast(mono_ns.saturating_sub(self.state_ns) as f64 * 1e-9);
+            self.history.advance(mono_ns, self.eskf.p - p, Vec3::ZERO);
+            self.shadow.active = false;
+        }
+        self.state_ns = mono_ns;
     }
 
     fn handle_baro(&mut self, s: &BaroSample) {
@@ -405,7 +448,7 @@ impl GekkZeroEngine {
                 || ev.hard_veto
                 || ev.independent_layers_tripped() > 0)
         {
-            self.fsm.on_gnss_evidence(r.mono_ns, &ev);
+            self.fsm.on_gnss_evidence(r.mono_ns.max(self.state_ns), &ev);
             self.pending_raw_ev = None;
         } else {
             self.pending_raw_ev = Some((r.mono_ns, ev));
@@ -413,7 +456,23 @@ impl GekkZeroEngine {
     }
 
     fn handle_gnss(&mut self, g: &GnssFix) {
+        // The first fix often arrives before the first IMU sample has set the epoch.
+        let present_ns = if self.eskf.initialized {
+            self.state_ns
+        } else {
+            self.state_ns.max(self.last_advance_ns)
+        };
+        if present_ns.saturating_sub(g.mono_ns) > MAX_FIX_AGE_NS {
+            return;
+        }
         let g = &with_known_accuracies(*g);
+        // Fixes may keep coming while the IMU is silent.
+        if g.mono_ns.saturating_sub(self.state_ns) > MAX_IMU_GAP_NS {
+            self.bridge_gap(g.mono_ns);
+        }
+        // A receiver delivers a fix 0.1-1 s after the instant it describes. Timeouts and dwell
+        // times count from the delivery, all else from that instant.
+        let epoch_ns = g.mono_ns.max(self.state_ns);
         if g.is_accessory_gnss {
             self.context_flags |= context_flags::ACCESSORY_GNSS;
         } else {
@@ -429,7 +488,7 @@ impl GekkZeroEngine {
             } else if spd < 45.0 && (self.context_flags & context_flags::AIRBORNE_CABIN) != 0 {
                 self.context_flags &= !context_flags::AIRBORNE_CABIN;
                 // The cabin pressure says nothing about the height the reference was taken at.
-                self.anchor_baro(g.mono_ns);
+                self.anchor_baro(epoch_ns);
             }
         }
 
@@ -444,8 +503,8 @@ impl GekkZeroEngine {
                 ev.hard_veto = true;
             }
             if ev.hard_veto {
-                self.fsm.on_gnss_evidence(g.mono_ns, &ev);
-                self.last_solution = self.build_solution(g.mono_ns, false);
+                self.fsm.on_gnss_evidence(epoch_ns, &ev);
+                self.last_solution = self.build_solution(epoch_ns, false);
                 return;
             }
             let origin = EnuOrigin::new(g.lat_deg, g.lon_deg, g.alt_ellipsoid_m);
@@ -466,29 +525,44 @@ impl GekkZeroEngine {
             };
             let q_np = Quat::from_accel_and_yaw(self.last_accel, yaw);
             self.set_latitude(g.lat_deg);
-            self.eskf.initialize(Vec3::ZERO, vel, q_np, Quat::IDENTITY);
-            self.anchor_baro(g.mono_ns);
+            let late_s = (epoch_ns - g.mono_ns) as f64 * 1e-9;
+            self.eskf
+                .initialize(vel.scale(late_s), vel, q_np, Quat::IDENTITY);
+            self.eskf.set_initial_accuracy(
+                g.h_acc_m.max(2.0) as f64,
+                g.v_acc_m.max(4.0) as f64,
+                g.has_velocity.then_some(g.speed_acc_mps.max(0.5) as f64),
+            );
+            self.state_ns = epoch_ns;
+            self.history = MotionHistory::new(epoch_ns);
+            self.anchor_utc(g);
+            self.anchor_baro(epoch_ns);
             self.shadow.sync_from(&self.eskf);
-            self.fsm.notify_initialized(g.mono_ns);
-            self.last_solution = self.build_solution(g.mono_ns, false);
+            self.fsm.notify_initialized(epoch_ns);
+            self.last_solution = self.build_solution(epoch_ns, false);
             return;
         }
 
         let origin = self.origin.unwrap();
-        let meas_enu = origin.lla_to_enu(g.lat_deg, g.lon_deg, g.alt_ellipsoid_m);
-        let h_sig = (g.h_acc_m.max(2.0)) as f64;
+        let fix_enu = origin.lla_to_enu(g.lat_deg, g.lon_deg, g.alt_ellipsoid_m);
+        // Bring the fix to the filter's epoch.
+        let (moved, dv, missing_s) = self.history.since(g.mono_ns, self.eskf.v);
+        let meas_enu = fix_enu + moved;
+        // An unrecorded second may hide 2 m/s of acceleration.
+        let h_sig = (g.h_acc_m.max(2.0)) as f64 + missing_s * missing_s;
         let v_sig = (g.v_acc_m.max(4.0)) as f64;
         let mut r_pos = Mat3([
             [h_sig * h_sig, 0.0, 0.0],
             [0.0, h_sig * h_sig, 0.0],
             [0.0, 0.0, v_sig * v_sig],
         ]);
-        let vel_enu = Vec3::new(
-            g.vel_enu_mps[0] as f64,
-            g.vel_enu_mps[1] as f64,
-            g.vel_enu_mps[2] as f64,
-        );
-        let v_sig_g = (g.speed_acc_mps.max(0.5)) as f64;
+        let vel_enu = dv
+            + Vec3::new(
+                g.vel_enu_mps[0] as f64,
+                g.vel_enu_mps[1] as f64,
+                g.vel_enu_mps[2] as f64,
+            );
+        let v_sig_g = (g.speed_acc_mps.max(0.5)) as f64 + 2.0 * missing_s;
         let vz_sig = v_sig_g * 1.5;
         let r_vel = Mat3([
             [v_sig_g * v_sig_g, 0.0, 0.0],
@@ -627,7 +701,8 @@ impl GekkZeroEngine {
         let is_stationary_safe = self.motion_cue.is_stationary() && self.eskf.v.norm() < 2.5;
         self.anti_spoof.eval_gnss_fix(
             g,
-            meas_enu,
+            fix_enu,
+            vel_enu,
             pos_nis,
             vel_nis,
             shadow_vel,
@@ -643,14 +718,17 @@ impl GekkZeroEngine {
         );
         self.last_spoof_score = ev.spoof_score;
 
-        let action = self.fsm.on_gnss_evidence(g.mono_ns, &ev);
+        let action = self.fsm.on_gnss_evidence(epoch_ns, &ev);
+        if action.accept_gnss_pos {
+            self.anchor_utc(g);
+        }
         let mut continuity_break = false;
 
         if action.promote_reanchor {
             let drift_m = (meas_enu - self.eskf.p).norm();
             if drift_m > 50.0 {
                 self.eskf.reset_position(meas_enu, r_pos);
-                self.anchor_baro(g.mono_ns);
+                self.anchor_baro(epoch_ns);
                 continuity_break = drift_m > 200.0;
                 if continuity_break {
                     self.pending_continuity_break = true;
@@ -701,12 +779,21 @@ impl GekkZeroEngine {
             }
         }
 
-        self.last_solution = self.build_solution(g.mono_ns, continuity_break);
+        self.last_solution = self.build_solution(epoch_ns, continuity_break);
+    }
+
+    fn anchor_utc(&mut self, g: &GnssFix) {
+        if g.utc_ns > 0 {
+            self.utc_anchor = Some((g.mono_ns, g.utc_ns));
+        }
     }
 
     fn build_solution(&self, mono_ns: u64, continuity_break: bool) -> PositionSolution {
         let mut sol = PositionSolution {
             mono_ns,
+            utc_ns: self.utc_anchor.map_or(0, |(fix_mono_ns, fix_utc_ns)| {
+                fix_utc_ns.saturating_add(mono_ns.saturating_sub(fix_mono_ns))
+            }),
             capability_tier: self.cfg.capability_tier,
             integrity: self.fsm.state,
             context_flags: self.context_flags,
@@ -720,13 +807,16 @@ impl GekkZeroEngine {
         let Some(origin) = self.origin else {
             return sol;
         };
-        let (lat, lon, alt_ell) = origin.enu_to_lla(self.eskf.p);
+        // The filter runs behind `mono_ns` by the reorder window, or more if the IMU is silent.
+        let age_s = mono_ns.saturating_sub(self.state_ns) as f64 * 1e-9;
+        let (p, cov) = self.eskf.predict_position(age_s);
+        let (lat, lon, alt_ell) = origin.enu_to_lla(p);
         let geoid_n = approx_geoid_undulation_m(lat, lon);
         sol.lat_deg = lat;
         sol.lon_deg = lon;
         sol.alt_ellipsoid_m = alt_ell;
         sol.alt_msl_m = alt_ell - geoid_n;
-        sol.cov_enu_m2 = self.eskf.pos_cov_enu().to_row_major_flat();
+        sol.cov_enu_m2 = cov.to_row_major_flat();
         sol.vel_enu_mps = [
             self.eskf.v.x as f32,
             self.eskf.v.y as f32,
@@ -752,8 +842,8 @@ impl GekkZeroEngine {
             IntegrityState::RecoveryAcquisition => (1.5, 15.0, 12.0),
             _ => (1.0, 0.0, 0.0),
         };
-        let raw_hpl = self.eskf.hpl_m(k_sigma) * mp_scale;
-        let raw_vpl = self.eskf.vpl_m(k_sigma) * mp_scale;
+        let raw_hpl = k_sigma * max_horizontal_std(&cov) * mp_scale;
+        let raw_vpl = k_sigma * libm::sqrt(cov.0[2][2].max(0.0)) * mp_scale;
         sol.hpl_m = raw_hpl.max(mp_floor_h_m) as f32;
         sol.vpl_m = raw_vpl.max(mp_floor_v_m) as f32;
         sol.hpl_is_overbound = self.cfg.capability_tier != CapabilityTier::PvtOnly
@@ -1259,6 +1349,139 @@ mod tests {
             let sol = eng.flush(t);
             assert_eq!(sol.integrity, IntegrityState::Nominal, "{k}");
             assert!((sol.alt_ellipsoid_m + 17.2).abs() < 0.5, "{k}: {sol:?}");
+        }
+    }
+
+    /// The app is suspended for 10 s at 20 m/s, while the car slows down to 10 m/s.
+    #[test]
+    fn a_sensor_gap_is_bridged_honestly() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        let start = drive_east(&mut eng, 2_001);
+        let gap = 1_000;
+        let east = |k: u64| {
+            let t = k.min(gap) as f64 * 0.01;
+            400.0 + 20.0 * t - 0.5 * t * t + k.saturating_sub(gap) as f64 * 0.1
+        };
+        let mut worst_after = 0.0_f64;
+        for k in 1..=3_000 {
+            let t = start + k * TICK;
+            if k > gap {
+                eng.push_event(SensorEvent::Imu(level_imu(t)));
+                if k % 100 == 0 {
+                    let mut fix = east_fix(t, east(k));
+                    fix.vel_enu_mps[0] = 10.0;
+                    eng.push_event(SensorEvent::Gnss(fix));
+                }
+            }
+            let sol = eng.step(t);
+            let error = (east_m(&sol) - east(k)).abs();
+            assert!(error < f64::from(sol.hpl_m), "{k}: {error} {sol:?}");
+            assert!(
+                !matches!(
+                    sol.integrity,
+                    IntegrityState::SuspectSpoof | IntegrityState::ConfirmedSpoof
+                ),
+                "{k}: {sol:?}"
+            );
+            if k > gap + 1_000 {
+                worst_after = worst_after.max(error);
+                assert_eq!(sol.integrity, IntegrityState::Nominal, "{k}");
+            }
+        }
+        assert!(worst_after < 1.0, "{worst_after}");
+    }
+
+    /// A phone reports where the car was, up to a second ago.
+    #[test]
+    fn delayed_fixes_do_not_drag_the_position_back() {
+        for delay in [0, 13, 45, 90] {
+            let mut eng = GekkZeroEngine::new(EngineConfig::default());
+            for k in 0..3_000u64 {
+                let t = T0 + k * TICK;
+                eng.push_event(SensorEvent::Imu(level_imu(t)));
+                if k >= delay && (k - delay) % 100 == 0 {
+                    let measured = k - delay;
+                    eng.push_event(SensorEvent::Gnss(east_fix(
+                        T0 + measured * TICK,
+                        measured as f64 * 0.2,
+                    )));
+                }
+                let sol = eng.step(t);
+                if k >= 1_000 {
+                    let error = east_m(&sol) - k as f64 * 0.2;
+                    assert!(error.abs() < 0.3, "delay {delay} k {k}: {error}");
+                    assert_eq!(sol.integrity, IntegrityState::Nominal, "{delay} {k}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn output_carries_the_utc_of_its_own_instant() {
+        let utc = 1_766_650_000_000_000_000;
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        assert_eq!(eng.step(T0).utc_ns, 0);
+        let mut fix = east_fix(T0, 0.0);
+        fix.utc_ns = utc;
+        eng.push_event(SensorEvent::Gnss(fix));
+        assert_eq!(eng.flush(T0 + 250 * TICK).utc_ns, utc + 250 * TICK);
+    }
+
+    /// Android hands out its last known location when positioning starts.
+    #[test]
+    fn a_stale_first_fix_is_ignored() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        let now = T0 + 7_200_000_000_000;
+        eng.push_event(SensorEvent::Imu(level_imu(now)));
+        eng.step(now);
+        eng.push_event(SensorEvent::Gnss(east_fix(T0, -90_000.0)));
+        assert_eq!(eng.flush(now + TICK).integrity, IntegrityState::Uninit);
+        eng.push_event(SensorEvent::Gnss(east_fix(now + TICK, 0.0)));
+        let sol = eng.flush(now + TICK);
+        assert_eq!(sol.integrity, IntegrityState::Nominal);
+        assert!(east_m(&sol).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_coarse_first_fix_is_not_an_attack() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        for k in 0..3_000u64 {
+            let t = T0 + k * TICK;
+            eng.push_event(SensorEvent::Imu(level_imu(t)));
+            if k % 100 == 0 {
+                let mut fix = east_fix(t, k as f64 * 0.2);
+                if k == 0 {
+                    fix = east_fix(t, -800.0);
+                    fix.h_acc_m = 800.0;
+                }
+                eng.push_event(SensorEvent::Gnss(fix));
+            }
+            let sol = eng.step(t);
+            if k > 10 {
+                assert_eq!(sol.integrity, IntegrityState::Nominal, "{k}");
+            }
+            assert!(k < 1_000 || (east_m(&sol) - k as f64 * 0.2).abs() < 2.0);
+        }
+    }
+
+    #[test]
+    fn a_restarted_clock_starts_a_new_session() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        eng.set_transit_ambiguity(true);
+        for boot in 0..2 {
+            for k in 0..500 {
+                let t = T0 / 2 + k * TICK;
+                eng.push_event(SensorEvent::Imu(level_imu(t)));
+                if k % 100 == 0 {
+                    let east = f64::from(boot) * 50_000.0 + k as f64 * 0.2;
+                    eng.push_event(SensorEvent::Gnss(east_fix(t, east)));
+                }
+                let sol = eng.step(t);
+                if k > 10 {
+                    assert_eq!(sol.integrity, IntegrityState::Nominal, "{boot} {k}");
+                }
+                assert!(sol.context_flags & context_flags::TRANSIT_AMBIGUITY != 0);
+            }
         }
     }
 }

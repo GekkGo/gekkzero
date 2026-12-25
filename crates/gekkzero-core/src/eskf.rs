@@ -87,6 +87,13 @@ pub struct NhcUpdateResult {
     pub accepted: bool,
 }
 
+/// White acceleration (m²/s³) a road vehicle may undergo unobserved: 3 m/s after 1 s, 9.5 m/s after
+/// 10 s (1σ). Vertically it is far smaller.
+const COAST_ACCEL_PSD: [f64; 3] = [9.0, 9.0, 0.5];
+/// Turn rate (rad/s) and tilt change (rad/√s) a road vehicle may undergo unobserved, 1σ.
+const COAST_YAW_RATE: f64 = 0.3;
+const COAST_TILT_RW: f64 = 0.03;
+
 /// 26-Nominal / 24-Error-DoF FEJ-ESKF (zero heap allocation).
 #[derive(Clone, Debug)]
 pub struct FejEskf {
@@ -181,6 +188,76 @@ impl FejEskf {
         self.has_prev_imu = false;
         self.initialized = true;
         self.reset_default_cov();
+    }
+
+    /// Replace the default prior of [`FejEskf::initialize`] by what the first fix claims.
+    /// `vel_std` is `None` if it came without a velocity: the vehicle may be at motorway speed.
+    pub fn set_initial_accuracy(&mut self, h_std: f64, v_std: f64, vel_std: Option<f64>) {
+        let (vel_h, vel_v) = vel_std.map_or((20.0, 2.0), |s| (s, 1.5 * s));
+        for (i, (pos, vel)) in [(h_std, vel_h), (h_std, vel_h), (v_std, vel_v)]
+            .into_iter()
+            .enumerate()
+        {
+            self.cov[IDX_P + i][IDX_P + i] = pos * pos;
+            self.cov[IDX_V + i][IDX_V + i] = vel * vel;
+        }
+    }
+
+    /// Bridge `dt` seconds without inertial data (app suspended, sensor stalled): hold the
+    /// velocity, and let the covariance grow by what the vehicle may have done meanwhile.
+    pub fn coast(&mut self, dt: f64) {
+        if !self.initialized || !(dt > 0.0 && dt.is_finite()) {
+            return;
+        }
+        (self.p, _) = self.predict_position(dt);
+        self.fej_p = self.p;
+        self.has_prev_imu = false;
+
+        let bp_reach = self.cfg.tau_bp_dot_s * (1.0 - libm::exp(-dt / self.cfg.tau_bp_dot_s));
+        self.b_p += self.b_p_dot * bp_reach;
+        self.b_p_dot *= libm::exp(-dt / self.cfg.tau_bp_dot_s);
+        self.b_clk_m += self.b_clk_dot_mps * dt;
+
+        let mut phi = self.scalar_transition(dt);
+        for r in 0..3 {
+            phi[IDX_P + r][IDX_V + r] = dt;
+        }
+        phi[IDX_BP][IDX_BP_DOT] = bp_reach;
+        self.propagate_cov(&phi);
+        self.add_scalar_noise(dt, 1.0);
+        self.cov[IDX_BP][IDX_BP] +=
+            self.cfg.bp_dot_rw_std * self.cfg.bp_dot_rw_std * bp_reach * bp_reach * dt / 3.0;
+
+        let up = self.q_np.to_mat3().0[2];
+        let yaw_std = (COAST_YAW_RATE * dt).min(core::f64::consts::PI);
+        let tilt_var = (COAST_TILT_RW * COAST_TILT_RW * dt).min(0.01);
+        for i in 0..3 {
+            let q = COAST_ACCEL_PSD[i] * dt;
+            self.cov[IDX_V + i][IDX_V + i] += q;
+            self.cov[IDX_P + i][IDX_P + i] += q * dt * dt / 3.0;
+            self.cov[IDX_P + i][IDX_V + i] += q * dt / 2.0;
+            self.cov[IDX_V + i][IDX_P + i] += q * dt / 2.0;
+            self.cov[IDX_THETA + i][IDX_THETA + i] += tilt_var;
+            for j in 0..3 {
+                self.cov[IDX_THETA + i][IDX_THETA + j] += up[i] * up[j] * yaw_std * yaw_std;
+            }
+        }
+        self.symmetrize_cov();
+    }
+
+    /// Where the vehicle is `age_s` after the filter's epoch, and how certain that is.
+    pub fn predict_position(&self, age_s: f64) -> (Vec3, Mat3) {
+        let mut cov = self.pos_cov_enu();
+        for (i, row) in cov.0.iter_mut().enumerate() {
+            for (j, c) in row.iter_mut().enumerate() {
+                *c += age_s
+                    * (self.cov[IDX_P + i][IDX_V + j]
+                        + self.cov[IDX_V + i][IDX_P + j]
+                        + age_s * self.cov[IDX_V + i][IDX_V + j]);
+            }
+            row[i] += COAST_ACCEL_PSD[i] * age_s * age_s * age_s / 3.0;
+        }
+        (self.p + self.v.scale(age_s), cov)
     }
 
     /// Re-anchor position cleanly on a verified continuity break (e.g., tunnel exit >200 m drift).
@@ -298,18 +375,10 @@ impl FejEskf {
         self.fej_p = self.fej_p + (fej_v_old + self.fej_v).scale(0.5 * dt);
         self.fej_q_np = self.fej_q_np.mul(Quat::exp(dtheta_net)).normalize();
 
-        // Build sparse transition Φ = I + F*dt (only nonzero blocks applied explicitly for speed!)
-        let mut phi = [[0.0; ERR_DIM]; ERR_DIM];
-        for (i, row) in phi.iter_mut().enumerate() {
-            row[i] = 1.0;
-        }
-        let decay_ba = libm::exp(-dt / self.cfg.tau_ba_s);
-        let decay_bg = libm::exp(-dt / self.cfg.tau_bg_s);
-        let decay_bp_dot = libm::exp(-dt / self.cfg.tau_bp_dot_s);
+        // Sparse transition Φ = I + F*dt
+        let mut phi = self.scalar_transition(dt);
         for r in 0..3 {
             phi[IDX_P + r][IDX_V + r] = dt;
-            phi[IDX_BA + r][IDX_BA + r] = decay_ba;
-            phi[IDX_BG + r][IDX_BG + r] = decay_bg;
             phi[IDX_THETA + r][IDX_BG + r] = -dt;
             for c in 0..3 {
                 phi[IDX_V + r][IDX_THETA + c] = dv_dtheta.0[r][c];
@@ -317,11 +386,62 @@ impl FejEskf {
                 phi[IDX_THETA + r][IDX_THETA + c] = dth_dth.0[r][c];
             }
         }
-        phi[IDX_BP][IDX_BP_DOT] = dt;
-        phi[IDX_BP_DOT][IDX_BP_DOT] = decay_bp_dot;
-        phi[IDX_CLK_B][IDX_CLK_D] = dt;
+        self.propagate_cov(&phi);
 
-        // P ← Φ P Φᵀ
+        // Add continuous-time discretized process noise Q_d
+        let qa = self.cfg.accel_noise_std * self.cfg.accel_noise_std * dt;
+        let qg = self.cfg.gyro_noise_std * self.cfg.gyro_noise_std * dt;
+        for i in 0..3 {
+            self.cov[IDX_V + i][IDX_V + i] += qa;
+            self.cov[IDX_P + i][IDX_P + i] += 0.25 * qa * dt * dt;
+            self.cov[IDX_P + i][IDX_V + i] += 0.5 * qa * dt;
+            self.cov[IDX_V + i][IDX_P + i] += 0.5 * qa * dt;
+            self.cov[IDX_THETA + i][IDX_THETA + i] += qg;
+        }
+        self.add_scalar_noise(dt, mount_rw_scale);
+
+        self.symmetrize_cov();
+        self.prev_accel = accel_m;
+        self.prev_gyro = gyro_m;
+        self.prev_dt = dt;
+        self.has_prev_imu = true;
+    }
+
+    /// Transition of the states that do not depend on the motion: biases, barometer and clock.
+    fn scalar_transition(&self, dt: f64) -> [[f64; ERR_DIM]; ERR_DIM] {
+        let mut phi = [[0.0; ERR_DIM]; ERR_DIM];
+        for (i, row) in phi.iter_mut().enumerate() {
+            row[i] = 1.0;
+        }
+        let decay_ba = libm::exp(-dt / self.cfg.tau_ba_s);
+        let decay_bg = libm::exp(-dt / self.cfg.tau_bg_s);
+        for r in 0..3 {
+            phi[IDX_BA + r][IDX_BA + r] = decay_ba;
+            phi[IDX_BG + r][IDX_BG + r] = decay_bg;
+        }
+        phi[IDX_BP][IDX_BP_DOT] = dt;
+        phi[IDX_BP_DOT][IDX_BP_DOT] = libm::exp(-dt / self.cfg.tau_bp_dot_s);
+        phi[IDX_CLK_B][IDX_CLK_D] = dt;
+        phi
+    }
+
+    /// Process noise of the biases, mount, barometer, odometer and clock.
+    fn add_scalar_noise(&mut self, dt: f64, mount_rw_scale: f64) {
+        let c = self.cfg;
+        let mount_rw = c.mount_rw_std * mount_rw_scale;
+        for i in 0..3 {
+            self.cov[IDX_BA + i][IDX_BA + i] += c.ba_rw_std * c.ba_rw_std * dt;
+            self.cov[IDX_BG + i][IDX_BG + i] += c.bg_rw_std * c.bg_rw_std * dt;
+            self.cov[IDX_PHI_VP + i][IDX_PHI_VP + i] += mount_rw * mount_rw * dt;
+        }
+        self.cov[IDX_BP][IDX_BP] += 0.04 * dt; // ambient weather jitter floor
+        self.cov[IDX_BP_DOT][IDX_BP_DOT] += c.bp_dot_rw_std * c.bp_dot_rw_std * dt;
+        self.cov[IDX_S_ODO][IDX_S_ODO] += c.s_odo_rw_std * c.s_odo_rw_std * dt;
+        self.cov[IDX_CLK_D][IDX_CLK_D] += c.clk_drift_rw_std * c.clk_drift_rw_std * dt;
+    }
+
+    /// `P ← Φ P Φᵀ`, skipping the zeros of `Φ`.
+    fn propagate_cov(&mut self, phi: &[[f64; ERR_DIM]; ERR_DIM]) {
         let mut tmp = [[0.0; ERR_DIM]; ERR_DIM];
         for i in 0..ERR_DIM {
             for j in 0..ERR_DIM {
@@ -345,35 +465,6 @@ impl FejEskf {
                 self.cov[i][j] = sum;
             }
         }
-
-        // Add continuous-time discretized process noise Q_d
-        let qa = self.cfg.accel_noise_std * self.cfg.accel_noise_std * dt;
-        let qg = self.cfg.gyro_noise_std * self.cfg.gyro_noise_std * dt;
-        let qba = self.cfg.ba_rw_std * self.cfg.ba_rw_std * dt;
-        let qbg = self.cfg.bg_rw_std * self.cfg.bg_rw_std * dt;
-        let qvp =
-            self.cfg.mount_rw_std * mount_rw_scale * self.cfg.mount_rw_std * mount_rw_scale * dt;
-        for i in 0..3 {
-            self.cov[IDX_V + i][IDX_V + i] += qa;
-            self.cov[IDX_P + i][IDX_P + i] += 0.25 * qa * dt * dt;
-            self.cov[IDX_P + i][IDX_V + i] += 0.5 * qa * dt;
-            self.cov[IDX_V + i][IDX_P + i] += 0.5 * qa * dt;
-            self.cov[IDX_THETA + i][IDX_THETA + i] += qg;
-            self.cov[IDX_BA + i][IDX_BA + i] += qba;
-            self.cov[IDX_BG + i][IDX_BG + i] += qbg;
-            self.cov[IDX_PHI_VP + i][IDX_PHI_VP + i] += qvp;
-        }
-        self.cov[IDX_BP][IDX_BP] += 0.04 * dt; // ambient weather jitter floor
-        self.cov[IDX_BP_DOT][IDX_BP_DOT] += self.cfg.bp_dot_rw_std * self.cfg.bp_dot_rw_std * dt;
-        self.cov[IDX_S_ODO][IDX_S_ODO] += self.cfg.s_odo_rw_std * self.cfg.s_odo_rw_std * dt;
-        self.cov[IDX_CLK_D][IDX_CLK_D] +=
-            self.cfg.clk_drift_rw_std * self.cfg.clk_drift_rw_std * dt;
-
-        self.symmetrize_cov();
-        self.prev_accel = accel_m;
-        self.prev_gyro = gyro_m;
-        self.prev_dt = dt;
-        self.has_prev_imu = true;
     }
 
     /// Exact finite-difference-verified NHC Jacobian (`2 × ERR_DIM`) and residual.
@@ -788,18 +879,20 @@ impl FejEskf {
 
     /// Horizontal protection-level proxy (`k * sqrt(λ_max(P_2D))`).
     pub fn hpl_m(&self, k_sigma: f64) -> f64 {
-        let a = self.cov[IDX_P][IDX_P];
-        let b = self.cov[IDX_P][IDX_P + 1];
-        let d = self.cov[IDX_P + 1][IDX_P + 1];
-        let tr = 0.5 * (a + d);
-        let diff = 0.5 * (a - d);
-        let lam_max = (tr + libm::sqrt(diff * diff + b * b)).max(0.0);
-        k_sigma * libm::sqrt(lam_max)
+        k_sigma * max_horizontal_std(&self.pos_cov_enu())
     }
 
     pub fn vpl_m(&self, k_sigma: f64) -> f64 {
         k_sigma * libm::sqrt(self.cov[IDX_P + 2][IDX_P + 2].max(0.0))
     }
+}
+
+/// 1σ of a position along the worst horizontal direction, `sqrt(λ_max(P_2D))`.
+pub fn max_horizontal_std(cov_enu: &Mat3) -> f64 {
+    let [[a, b, _], [_, d, _], _] = cov_enu.0;
+    let mean = 0.5 * (a + d);
+    let diff = 0.5 * (a - d);
+    libm::sqrt((mean + libm::sqrt(diff * diff + b * b)).max(0.0))
 }
 
 /// Bounded frozen-bias shadow propagator (`L ≤ 15 s`, RFC-0001 §5.2 M3).

@@ -7,6 +7,7 @@
 pub mod baro;
 pub mod calib;
 pub mod engine;
+pub mod history;
 pub mod reorder;
 
 pub use engine::{EngineConfig, GekkZeroEngine};
