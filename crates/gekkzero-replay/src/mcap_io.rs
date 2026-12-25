@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufWriter, Read};
+use std::io::{BufRead, BufReader, BufWriter, Read};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -22,6 +22,12 @@ const TOPIC_RAW: &str = "/gekkzero/raw_events";
 const SCHEMA_NAME: &str = "gekkzero.v1.raw";
 
 pub fn write_scenario_mcap(path: &Path, sc: &crate::scenarios::Scenario) -> Result<usize, String> {
+    write_events_mcap(path, &sc.events, sc.kind.name())
+}
+
+/// Writes `events` in the given order, which should be the order in which they arrived: the engine
+/// reacts to late samples, and a sorted trace would hide that. `name` says what the trace shows.
+pub fn write_events_mcap(path: &Path, events: &[SensorEvent], name: &str) -> Result<usize, String> {
     let file = File::create(path).map_err(|e| e.to_string())?;
     let mut writer = Writer::new(BufWriter::new(file)).map_err(|e| e.to_string())?;
 
@@ -39,14 +45,14 @@ pub fn write_scenario_mcap(path: &Path, sc: &crate::scenarios::Scenario) -> Resu
         schema: Some(schema),
         message_encoding: "json".into(),
         metadata: BTreeMap::from([
-            ("scenario".into(), sc.kind.name().into()),
+            ("scenario".into(), name.into()),
             ("frame".into(), "ENU/FLU".into()),
             ("version".into(), env!("CARGO_PKG_VERSION").into()),
         ]),
     });
 
     let mut written = 0usize;
-    for ev in &sc.events {
+    for ev in events {
         let seq = u32::try_from(written).map_err(|_| "MCAP sequence overflow (> u32::MAX)")?;
         let payload = wire::to_json(ev).map_err(|e| e.to_string())?;
         let msg = Message {
@@ -98,6 +104,22 @@ pub fn read_scenario_mcap(path: &Path) -> Result<Vec<SensorEvent>, String> {
         }
         let ev = wire::from_json(&msg.data).map_err(|e| format!("message {}: {e}", out.len()))?;
         out.push(ev);
+    }
+    Ok(out)
+}
+
+/// Reads a text file with one event per line, in the JSON form used inside the MCAP trace. An app
+/// that cannot link this crate can log its sensor events like this.
+pub fn read_events_jsonl(path: &Path) -> Result<Vec<SensorEvent>, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (i, line) in BufReader::new(file).lines().enumerate() {
+        let line = line.map_err(|e| format!("line {}: {e}", i + 1))?;
+        if !line.trim().is_empty() {
+            let ev =
+                wire::from_json(line.as_bytes()).map_err(|e| format!("line {}: {e}", i + 1))?;
+            out.push(ev);
+        }
     }
     Ok(out)
 }

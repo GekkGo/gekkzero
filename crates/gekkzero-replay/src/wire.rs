@@ -54,9 +54,9 @@ struct Baro {
     mono_ns: u64,
     #[serde(with = "number")]
     pressure_pa: f64,
-    #[serde(with = "number")]
+    #[serde(with = "number", default = "missing")]
     ambient_temp_c: f32,
-    #[serde(with = "number")]
+    #[serde(with = "number", default = "missing")]
     relative_humidity_pct: f32,
 }
 
@@ -340,6 +340,12 @@ mod tests {
         };
         assert!(s.die_temp_c.is_nan() && s.accel_mps2[1].is_nan());
         assert_eq!(s.accel_mps2[2], 9.8);
+        let SensorEvent::Baro(b) =
+            from_json(br#"{"Baro":{"mono_ns":5,"pressure_pa":101325}}"#).unwrap()
+        else {
+            panic!("wrong kind")
+        };
+        assert!(b.ambient_temp_c.is_nan() && b.relative_humidity_pct.is_nan());
 
         for bad in [
             r#"{"Speed":{"mono_ns":5,"speed_mps":1.0}}"#,

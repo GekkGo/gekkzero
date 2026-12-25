@@ -2,8 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-use gekkzero_core::types::SensorEvent;
-use gekkzero_replay::{ScenarioKind, generate_scenario, read_scenario_mcap, write_scenario_mcap};
+use gekkzero_core::types::{CapabilityTier, IntegrityState, SensorEvent};
+use gekkzero_replay::{
+    ScenarioKind, generate_scenario, read_events_jsonl, read_scenario_mcap, replay_events,
+    write_events_mcap, write_scenario_mcap,
+};
 
 fn temp_file(name: &str) -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
@@ -46,4 +49,67 @@ fn a_flipped_bit_is_an_error_or_harmless() {
         }
     }
     assert!(refused > 100, "only {refused} of 200 flips noticed");
+}
+
+/// The file is the example that CONTRIBUTING.md points app developers to.
+#[test]
+fn json_lines_example_has_every_kind_of_event() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/events.jsonl");
+    let events = read_events_jsonl(&example).unwrap();
+    let kinds: Vec<_> = events.iter().map(std::mem::discriminant).collect();
+    let distinct: std::collections::HashSet<_> = kinds.iter().collect();
+    assert_eq!((kinds.len(), distinct.len()), (7, 7));
+
+    let path = temp_file("from_json_lines.mcap");
+    assert_eq!(write_events_mcap(&path, &events, "example"), Ok(7));
+    assert_same(&events, &read_scenario_mcap(&path).unwrap(), "example");
+}
+
+#[test]
+fn a_bad_line_is_reported_with_its_number() {
+    let path = temp_file("bad.jsonl");
+    let good = r#"{"Speed":{"mono_ns":1,"speed_mps":1,"std_mps":1}}"#;
+    std::fs::write(&path, format!("{good}\n\n{good}\n{{\"Speed\":{{}}}}\n")).unwrap();
+    let error = read_events_jsonl(&path).unwrap_err();
+    assert!(error.starts_with("line 4: missing field"), "{error}");
+}
+
+#[test]
+fn replay_follows_the_imu_clock() {
+    let tier = CapabilityTier::RawGnss;
+    let mut events = generate_scenario(ScenarioKind::CleanHighway, 42).events;
+    events.truncate(2_000);
+    let is_imu = |e: &&SensorEvent| matches!(e, SensorEvent::Imu(_));
+    let imu_ns: Vec<u64> = events
+        .iter()
+        .filter(is_imu)
+        .map(SensorEvent::mono_ns)
+        .collect();
+
+    // A fix stamped with UTC instead of the monotonic clock must not end the replay.
+    let fix = events
+        .iter_mut()
+        .filter_map(|e| match e {
+            SensorEvent::Gnss(g) => Some(g),
+            _ => None,
+        })
+        .nth(5);
+    let fix = fix.unwrap();
+    fix.mono_ns = fix.utc_ns;
+
+    let solutions = replay_events(&events, tier);
+    let (last, steps) = solutions.split_last().unwrap();
+    assert!(steps.iter().map(|s| s.mono_ns).eq(imu_ns.iter().copied()));
+    assert_eq!(last.mono_ns, *imu_ns.last().unwrap());
+    assert_eq!(last.integrity, IntegrityState::Nominal);
+}
+
+#[test]
+fn replay_works_without_an_imu() {
+    let mut events = generate_scenario(ScenarioKind::CleanHighway, 42).events;
+    events.retain(|e| matches!(e, SensorEvent::Gnss(_)));
+    let solutions = replay_events(&events, CapabilityTier::PvtOnly);
+    assert_eq!(solutions.len(), events.len() + 1);
+    assert_ne!(solutions.last().unwrap().integrity, IntegrityState::Uninit);
+    assert!(replay_events(&[], CapabilityTier::PvtOnly).is_empty());
 }
