@@ -1,0 +1,23 @@
+name: Feature or RFC proposal
+description: Suggest an adapter, optimization, anti-spoofing layer, or spec change.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / motivation
+      description: What real-world navigation, robotics, or developer problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: Outline API impact, `#![no_std]` / zero-alloc constraints, and licensing impact.
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: How should we verify it?
+      description: Unit tests, synthetic/real `.mcap` scenarios, or C11/WASM checks.

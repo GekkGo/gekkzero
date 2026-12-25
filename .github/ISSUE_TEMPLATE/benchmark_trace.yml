@@ -1,0 +1,27 @@
+name: Benchmark / Field Trace Submission
+description: Contribute a real-world .mcap trace, dataset loader, or Dubai/city benchmark scenario.
+labels: ["benchmark"]
+body:
+  - type: input
+    id: location
+    attributes:
+      label: Location / environment
+      placeholder: "e.g., Shindagha Tunnel Dubai, Hong Kong canyon, Munich spiral garage"
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Devices & ground truth
+      placeholder: Phone model(s), OS version, raw GNSS/AGC availability, ambient temp, GT source (RTK/PPK/etc.).
+    validations:
+      required: true
+  - type: checkboxes
+    id: hygiene
+    attributes:
+      label: Privacy & licensing check
+      options:
+        - label: No personally identifiable information (PII) is included.
+          required: true
+        - label: Data does not redistribute proprietary vendor map data or restricted datasets.
+          required: true

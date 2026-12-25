@@ -19,7 +19,12 @@ edition = "2024"
 rust-version = "1.85.0"
 license = "Apache-2.0 OR MIT"
 authors = ["GekkGo Contributors"]
+description = "Zero-GPS, spoof-resistant, zero-alloc 6-DoF positioning engine in Rust"
 repository = "https://github.com/GekkGo/gekkzero"
+documentation = "https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md"
+readme = "README.md"
+keywords = ["gnss", "anti-spoofing", "sensor-fusion", "kalman-filter", "no-std"]
+categories = ["embedded", "no-std", "science::robotics", "wasm"]
 
 [workspace.dependencies]
 libm = "0.2.16"

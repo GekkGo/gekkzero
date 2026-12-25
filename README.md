@@ -307,7 +307,7 @@ stateDiagram-v2
 
 ### 5. UML 2.5 Sequence Diagram (60 s Tunnel Exit Without Deadlock)
 
-Naive filters fail at tunnel exits because accumulated DR drift (e.g., 236 m after 60 s) blows past raw position $\chi^2(3)$ gates (`d² >> 25.9`) and deadlocks in `ConfirmedSpoof`. Here is how GekkZero avoids that trap **without** opening a 1-frame jam hijack hole:
+Naive filters fail at tunnel exits because accumulated DR drift (e.g., 236 m after 60 s) blows past raw position $`\chi^2(3)`$ gates (`d² >> 25.9`) and deadlocks in `ConfirmedSpoof`. Here is how GekkZero avoids that trap **without** opening a 1-frame jam hijack hole:
 
 ```mermaid
 sequenceDiagram
@@ -398,63 +398,85 @@ erDiagram
 ## The Physics & Mathematics
 
 ### Coordinate Frames & Quaternion Convention
-- **World frame $N$:** **ENU** (`East` $x$, `North` $y$, `Up` $z$) with WGS84 Somigliana gravity $\mathbf{g}^N = [0, 0, -g(\phi, h)]^\top$ (Dubai $25.2^\circ\text{N} \Rightarrow g \approx 9.7897\text{ m/s}^2$).
-- **Vehicle body frame $V$:** **FLU** (`Forward` $x$, `Left` $y$, `Up` $z$, rear-axle midpoint, ROS 2 REP-103 compatible).
-- **Phone IMU frame $P$:** $R_{NP} = R_{NV} R_{VP}$, Hamilton quaternions `{w, x, y, z}`, **right-multiplicative** attitude perturbation:
+- **World frame $`N`$:** **ENU** (`East` $`x`$, `North` $`y`$, `Up` $`z`$) with WGS84 Somigliana gravity $`\mathbf{g}^N = [0, 0, -g(\phi, h)]^\top`$ (Dubai $`25.2^\circ\text{N} \Rightarrow g \approx 9.7897\text{ m/s}^2`$).
+- **Vehicle body frame $`V`$:** **FLU** (`Forward` $`x`$, `Left` $`y`$, `Up` $`z`$, rear-axle midpoint, ROS 2 REP-103 compatible).
+- **Phone IMU frame $`P`$:** $`R_{NP} = R_{NV} R_{VP}`$, Hamilton quaternions `{w, x, y, z}`, **right-multiplicative** attitude perturbation:
 
-$$\mathbf{q} = \hat{\mathbf{q}} \otimes \exp\!\left(\tfrac{1}{2}\delta\boldsymbol{\theta}\right), \qquad R = \hat{R}\exp([\delta\boldsymbol{\theta}]_\times)$$
+```math
+\mathbf{q} = \hat{\mathbf{q}} \otimes \exp\left(\tfrac{1}{2}\delta\boldsymbol{\theta}\right), \qquad R = \hat{R}\exp([\delta\boldsymbol{\theta}]_\times)
+```
 
 ### 26-Nominal / 24-Error-DoF FEJ-ESKF State Vector
 
-$$\mathbf{x} = \Big[\underbrace{\mathbf{p}_P^N}_{3},\; \underbrace{\mathbf{v}_P^N}_{3},\; \underbrace{\mathbf{q}_{NP}}_{4},\; \underbrace{\mathbf{b}_a}_{3},\; \underbrace{\mathbf{b}_g}_{3},\; \underbrace{b_p}_{1},\; \underbrace{\dot{b}_p}_{1},\; \underbrace{s_{\text{odo}}}_{1},\; \underbrace{\mathbf{q}_{VP}}_{4},\; \underbrace{b_{\text{clk}}}_{1},\; \underbrace{\dot{b}_{\text{clk}}}_{1},\; \underbrace{\delta t_{\text{odo}}}_{1}\Big]$$
+```math
+\mathbf{x} = \Big[\underbrace{\mathbf{p}_P^N}_{3}, \quad  \underbrace{\mathbf{v}_P^N}_{3}, \quad  \underbrace{\mathbf{q}_{NP}}_{4}, \quad  \underbrace{\mathbf{b}_a}_{3}, \quad  \underbrace{\mathbf{b}_g}_{3}, \quad  \underbrace{b_p}_{1}, \quad  \underbrace{\dot{b}_p}_{1}, \quad  \underbrace{s_{\text{odo}}}_{1}, \quad  \underbrace{\mathbf{q}_{VP}}_{4}, \quad  \underbrace{b_{\text{clk}}}_{1}, \quad  \underbrace{\dot{b}_{\text{clk}}}_{1}, \quad  \underbrace{\delta t_{\text{odo}}}_{1}\Big]
+```
 
-- Fixed static lever arm $\mathbf{r}_{V\to P}^V$ (default `[1.8, 0.0, 0.9] m`) — because flat yaw turns only observe $r_x$ via NHC, floating 3D $\mathbf{r}_{VP}$ drifts along unobservable $r_y, r_z$.
-- Out-of-state live **die-temperature bias spline** $\mathbf{b}_a(T_{\text{imu}}), \mathbf{b}_g(T_{\text{imu}})$ updated only during clean `Nominal` ZUPTs with **atomic $\Delta\text{TCO}$ transfer** keeping $\mathbf{b} + \mathbf{b}_{\text{TCO}}$ strictly invariant across bin boundaries (critical for a $45^\circ\text{C} \to 18^\circ\text{C}$ AC thermal soak, where MEMS gyro drift is 18–71× larger than Earth rate!).
+- Fixed static lever arm $`\mathbf{r}_{V\to P}^V`$ (default `[1.8, 0.0, 0.9] m`) — because flat yaw turns only observe $`r_x`$ via NHC, floating 3D $`\mathbf{r}_{VP}`$ drifts along unobservable $`r_y, r_z`$.
+- Out-of-state live **die-temperature bias spline** $`\mathbf{b}_a(T_{\text{imu}}), \mathbf{b}_g(T_{\text{imu}})`$ updated only during clean `Nominal` ZUPTs with **atomic $`\Delta\text{TCO}`$ transfer** keeping $`\mathbf{b} + \mathbf{b}_{\text{TCO}}`$ strictly invariant across bin boundaries (critical for a $`45^\circ\text{C} \to 18^\circ\text{C}`$ AC thermal soak, where MEMS gyro drift is 18–71× larger than Earth rate!).
 
 ### Strapdown Integration (Coning, Sculling & Coriolis)
 
-With bias- and temperature-compensated specific force $\hat{\mathbf{f}} = \mathbf{f}_m - \hat{\mathbf{b}}_a - \mathbf{b}_{a,\text{TCO}}$ and angular rate $\hat{\boldsymbol{\omega}} = \boldsymbol{\omega}_m - \hat{\mathbf{b}}_g - \mathbf{b}_{g,\text{TCO}}$, Earth rate $\boldsymbol{\omega}_{ie}^N = \omega_{ie}[0, \cos\phi, \sin\phi]^\top$ ($\omega_{ie} = 7.292115\times 10^{-5}\text{ rad/s}$):
+With bias- and temperature-compensated specific force $`\hat{\mathbf{f}} = \mathbf{f}_m - \hat{\mathbf{b}}_a - \mathbf{b}_{a,\text{TCO}}`$ and angular rate $`\hat{\boldsymbol{\omega}} = \boldsymbol{\omega}_m - \hat{\mathbf{b}}_g - \mathbf{b}_{g,\text{TCO}}`$, Earth rate $`\boldsymbol{\omega}_{ie}^N = \omega_{ie}[0, \cos\phi, \sin\phi]^\top`$ ($`\omega_{ie} = 7.292115\times 10^{-5}\text{ rad/s}`$):
 
-$$\Delta\boldsymbol{\theta}_{\text{net}} = \Delta\boldsymbol{\theta}_k + \frac{1}{12}(\Delta\boldsymbol{\theta}_{k-1} \times \Delta\boldsymbol{\theta}_k) - \hat{R}_{NP}^\top \boldsymbol{\omega}_{ie}^N\,\Delta t_k$$
+```math
+\Delta\boldsymbol{\theta}_{\text{net}} = \Delta\boldsymbol{\theta}_k + \frac{1}{12}(\Delta\boldsymbol{\theta}_{k-1} \times \Delta\boldsymbol{\theta}_k) - \hat{R}_{NP}^\top \boldsymbol{\omega}_{ie}^N \Delta t_k
+```
 
-$$\Delta\mathbf{v}_{\text{scull}} = \frac{1}{12}\big(\Delta\boldsymbol{\theta}_{k-1} \times \Delta\mathbf{v}_k + \Delta\mathbf{v}_{k-1} \times \Delta\boldsymbol{\theta}_k\big)$$
+```math
+\Delta\mathbf{v}_{\text{scull}} = \frac{1}{12}\big(\Delta\boldsymbol{\theta}_{k-1} \times \Delta\mathbf{v}_k + \Delta\mathbf{v}_{k-1} \times \Delta\boldsymbol{\theta}_k\big)
+```
 
-$$\mathbf{a}^N = \frac{1}{\Delta t_k} R_{\text{mid}}\!\left(\frac{\hat{\mathbf{f}}_{k-1} + \hat{\mathbf{f}}_k}{2}\Delta t_k + \Delta\mathbf{v}_{\text{scull}}\right) + \mathbf{g}^N - 2\,\boldsymbol{\omega}_{ie}^N \times \hat{\mathbf{v}}$$
+```math
+\mathbf{a}^N = \frac{1}{\Delta t_k} R_{\text{mid}}\left(\frac{\hat{\mathbf{f}}_{k-1} + \hat{\mathbf{f}}_k}{2}\Delta t_k + \Delta\mathbf{v}_{\text{scull}}\right) + \mathbf{g}^N - 2 \boldsymbol{\omega}_{ie}^N \times \hat{\mathbf{v}}
+```
 
-*(Omitting the classic double-counted $\tfrac{1}{2}\Delta\boldsymbol{\theta}\times\Delta\mathbf{v}$ term because $R_{\text{mid}} = \hat{R}_{NP}\exp(\tfrac{1}{2}\Delta\boldsymbol{\theta}_{\text{net}})$ already supplies it!)*
+*(Omitting the classic double-counted $`\tfrac{1}{2}\Delta\boldsymbol{\theta}\times\Delta\mathbf{v}`$ term because $`R_{\text{mid}} = \hat{R}_{NP}\exp(\tfrac{1}{2}\Delta\boldsymbol{\theta}_{\text{net}})`$ already supplies it!)*
 
 ### Error Dynamics, Joseph Update & Full-Matrix PSD Attitude Reset
 
-$$\delta\dot{\mathbf{p}} = \delta\mathbf{v}, \qquad \delta\dot{\mathbf{v}} = -\hat{R}_{NP}[\hat{\mathbf{f}}]_\times\delta\boldsymbol{\theta} - \hat{R}_{NP}\delta\mathbf{b}_a - \hat{R}_{NP}\mathbf{n}_a, \qquad \delta\dot{\boldsymbol{\theta}} = -[\hat{\boldsymbol{\omega}}]_\times\delta\boldsymbol{\theta} - \delta\mathbf{b}_g - \mathbf{n}_g$$
+```math
+\delta\dot{\mathbf{p}} = \delta\mathbf{v}, \qquad \delta\dot{\mathbf{v}} = -\hat{R}_{NP}[\hat{\mathbf{f}}]_\times\delta\boldsymbol{\theta} - \hat{R}_{NP}\delta\mathbf{b}_a - \hat{R}_{NP}\mathbf{n}_a, \qquad \delta\dot{\boldsymbol{\theta}} = -[\hat{\boldsymbol{\omega}}]_\times\delta\boldsymbol{\theta} - \delta\mathbf{b}_g - \mathbf{n}_g
+```
 
-All updates use the **Joseph-form covariance update** and full 24×24 congruence reset (transforming the entire row/column strips for both $\delta\boldsymbol{\theta}$ and $\delta\boldsymbol{\phi}_{VP}$ to strictly preserve PSD):
+All updates use the **Joseph-form covariance update** and full 24×24 congruence reset (transforming the entire row/column strips for both $`\delta\boldsymbol{\theta}`$ and $`\delta\boldsymbol{\phi}_{VP}`$ to strictly preserve PSD):
 
-$$P \leftarrow (I - KH)P(I - KH)^\top + KRK^\top, \qquad P \leftarrow G P G^\top, \qquad G_{\theta\theta} = I - \tfrac{1}{2}[\delta\hat{\boldsymbol{\theta}}]_\times$$
+```math
+P \leftarrow (I - KH)P(I - KH)^\top + KRK^\top, \qquad P \leftarrow G P G^\top, \qquad G_{\theta\theta} = I - \tfrac{1}{2}[\delta\hat{\boldsymbol{\theta}}]_\times
+```
 
 ### Non-Holonomic Constraints (NHC) — Finite-Difference Verified
 
-At 10 Hz (decimated to avoid over-tightening covariance), imposing zero lateral and vertical rear-axle velocity ($S_{yz}$ selects rows $y, z$):
+At 10 Hz (decimated to avoid over-tightening covariance), imposing zero lateral and vertical rear-axle velocity ($`S_{yz}`$ selects rows $`y, z`$):
 
-$$\mathbf{z}_{\text{NHC}} = \mathbf{0} = S_{yz}\!\left(R_{VP} R_{NP}^\top \mathbf{v}_P^N - \big[R_{VP}(\boldsymbol{\omega}_m - \mathbf{b}_g - \mathbf{b}_{g,\text{TCO}})\big]_\times \mathbf{r}_{V\to P}^V\right) + \boldsymbol{\nu}_{\text{NHC}}$$
+```math
+\mathbf{z}_{\text{NHC}} = \mathbf{0} = S_{yz}\left(R_{VP} R_{NP}^\top \mathbf{v}_P^N - \big[R_{VP}(\boldsymbol{\omega}_m - \mathbf{b}_g - \mathbf{b}_{g,\text{TCO}})\big]_\times \mathbf{r}_{V\to P}^V\right) + \boldsymbol{\nu}_{\text{NHC}}
+```
 
-$$\mathbf{H}_{\text{NHC}} = S_{yz}\Big[\underbrace{\hat{R}_{VP}\hat{R}_{NP}^\top}_{\partial/\partial\delta\mathbf{v}},\;\;\underbrace{\hat{R}_{VP}[\hat{\mathbf{v}}_P^P]_\times}_{\partial/\partial\delta\boldsymbol{\theta}},\;\;\underbrace{-[\hat{\mathbf{r}}]_\times\hat{R}_{VP}}_{\partial/\partial\delta\mathbf{b}_g},\;\;\underbrace{-\hat{R}_{VP}[\hat{\mathbf{v}}_P^P]_\times - [\hat{\mathbf{r}}]_\times\hat{R}_{VP}[\hat{\boldsymbol{\omega}}]_\times}_{\partial/\partial\delta\boldsymbol{\phi}_{VP}}\Big]$$
+```math
+\mathbf{H}_{\text{NHC}} = S_{yz}\Big[\underbrace{\hat{R}_{VP}\hat{R}_{NP}^\top}_{\partial/\partial\delta\mathbf{v}}, \quad  \quad \underbrace{\hat{R}_{VP}[\hat{\mathbf{v}}_P^P]_\times}_{\partial/\partial\delta\boldsymbol{\theta}}, \quad  \quad \underbrace{-[\hat{\mathbf{r}}]_\times\hat{R}_{VP}}_{\partial/\partial\delta\mathbf{b}_g}, \quad  \quad \underbrace{-\hat{R}_{VP}[\hat{\mathbf{v}}_P^P]_\times - [\hat{\mathbf{r}}]_\times\hat{R}_{VP}[\hat{\boldsymbol{\omega}}]_\times}_{\partial/\partial\delta\boldsymbol{\phi}_{VP}}\Big]
+```
 
-Verified against central finite differences (`< 1e-6` unit test in `gekkzero-core`). Guarded by mount-invariant vertical shock gating ($\big|\|\hat{\mathbf{f}}\| - g\big| \le 4.0\text{ m/s}^2$) and dynamic slip/bank/roughness noise scaling.
+Verified against central finite differences (`< 1e-6` unit test in `gekkzero-core`). Guarded by mount-invariant vertical shock gating ($`\big|\|\hat{\mathbf{f}}\| - g\big| \le 4.0\text{ m/s}^2`$) and dynamic slip/bank/roughness noise scaling.
 
 ### Virtual-Temperature Barometer & Geoid Separation
 
-Standard ISA assumes $15^\circ\text{C}$ dry air ($H_{\text{ISA}} \approx 8{,}434\text{ m}$). In **Dubai summer ($45^\circ\text{C}$, $60\%$ RH)**, virtual temperature reaches $T_v \approx 52.0^\circ\text{C}$ — inflating the hydrostatic scale height to **$9{,}534\text{ m}$ (+13.0%)**:
+Standard ISA assumes $`15^\circ\text{C}`$ dry air ($`H_{\text{ISA}} \approx 8{,}434\text{ m}`$). In **Dubai summer** (45°C, 60% RH), virtual temperature reaches $`T_v \approx 52.0^\circ\text{C}`$ — inflating the hydrostatic scale height to **9,534 m (+13.0%)**:
 
-$$H(T_v) = \frac{R_d\,T_v}{g(\phi, h)}, \qquad \Delta h = -H(T_v)\ln\!\left(\frac{P_{\text{med},5}}{P_{\text{ref}}}\right), \qquad H_{\text{MSL}} = h_{\text{WGS84}} - N_{\text{EGM2008}}$$
+```math
+H(T_v) = \frac{R_d T_v}{g(\phi, h)}, \qquad \Delta h = -H(T_v)\ln\left(\frac{P_{\text{med},5}}{P_{\text{ref}}}\right), \qquad H_{\text{MSL}} = h_{\text{WGS84}} - N_{\text{EGM2008}}
+```
 
-- Raw 10 Hz pressure passes through a **5-sample median filter** before the `> 60 Pa/s` HVAC/window/tunnel-piston blanking gate (which freezes updates for 3 s without corrupting $P_{\text{ref}}$).
+- Raw 10 Hz pressure passes through a **5-sample median filter** before the `> 60 Pa/s` HVAC/window/tunnel-piston blanking gate (which freezes updates for 3 s without corrupting $`P_{\text{ref}}`$).
 - Dual `alt_ellipsoid_m` and `alt_msl_m` fields prevent the **~27 m geoid jump** in the UAE when comparing WGS84 GPS against EGM2008 barometric altitude.
 
 ### Corrected Solution Separation & Protection Levels
 
-For nested BLUE subsets ($A$ = all-in-view, $B$ = subset), covariance is **$P_B - P_A$** (never $P_A + P_B$!), and for disjoint subsets $P_A + P_B - P_{AB} - P_{AB}^\top$. Horizontal protection level:
+For nested BLUE subsets ($`A`$ = all-in-view, $`B`$ = subset), covariance is **$`P_B - P_A`$** (never $`P_A + P_B`$!), and for disjoint subsets $`P_A + P_B - P_{AB} - P_{AB}^\top`$. Horizontal protection level:
 
-$$\text{HPL} = k_{\sigma} \cdot s_{\text{state}} \cdot \sqrt{\lambda_{\max}(P_{2\text{D}})}, \qquad k_{\sigma} = \begin{cases} 4.5 & \text{PvtOnly (iOS)} \\ 3.5 & \text{RawGnss (Android)} \\ 3.0 & \text{MultiAnt / OSNMA} \end{cases}$$
+```math
+\text{HPL} = k_{\sigma} \cdot s_{\text{state}} \cdot \sqrt{\lambda_{\max}(P_{2\text{D}})}, \qquad k_{\sigma} = \begin{cases} 4.5 & \text{PvtOnly (iOS)} \\ 3.5 & \text{RawGnss (Android)} \\ 3.0 & \text{MultiAnt / OSNMA} \end{cases}
+```
 
 In `DegradedMultipath`, HPL scales by `3.5×` with a `24.0 m` floor (`vpl` floor `18.0 m`), and `hpl_is_overbound` is explicitly `true` **only** inside `Nominal` non-`PvtOnly` operation.
 
@@ -464,11 +486,11 @@ In `DegradedMultipath`, HPL scales by `3.5×` with a `24.0 m` floor (`vpl` floor
 
 | Layer | Observable | Platform Tier | Mechanism |
 | :---: | --- | --- | --- |
-| **0** | Provenance & Clock | All / `RawGnss` | Mock flags, TLS/UTC delta, **exact `i128` Android `GnssClock`** ($t_{\text{GNSS}} = T - (\text{FullBias} + \text{Bias})$), hardware discontinuity resets, non-vetoed teleport speed check (`> 300 m/s`), Galileo `OSNMA` |
-| **1** | RF Physical Layer | `RawGnss` | **2D $(\Delta\text{AGC}, \Delta C/N_0)$ region classifier** (broadband jam, CW/notched jam, overpower spoof, urban blockage, ambiguous carry-off) + non-attenuated cross-SV fading correlation $\bar{\rho}$ |
-| **2** | Measurement Domain | `RawGnss` | Post-fit RAIM ($\text{dof} \ge 2$), corrected Solution Separation ($P_B - P_A$), synthetic-low RAIM streak |
-| **3** | Filter Innovation | All | Pre-fit Mahalanobis NIS $\nu^\top S^{-1} \nu \sim \chi^2_3$, anisotropic canyon $R_k$ inflation |
-| **4** | Ramp-Off Carry-Off | All | Bounded **frozen-bias `ShadowPropagator`** ($L \le 12\text{ s}$, velocity residuals $O(L)$ instead of $O(L^3)$ position) + two-sided AR(1)-whitened CUSUM ($\rho = 0.25, k = 0.5, h = 9.0$) |
+| **0** | Provenance & Clock | All / `RawGnss` | Mock flags, TLS/UTC delta, **exact `i128` Android `GnssClock`** ($`t_{\text{GNSS}} = T - (\text{FullBias} + \text{Bias})`$), hardware discontinuity resets, non-vetoed teleport speed check (`> 300 m/s`), Galileo `OSNMA` |
+| **1** | RF Physical Layer | `RawGnss` | **2D $`(\Delta\text{AGC}, \Delta C/N_0)`$ region classifier** (broadband jam, CW/notched jam, overpower spoof, urban blockage, ambiguous carry-off) + non-attenuated cross-SV fading correlation $`\bar{\rho}`$ |
+| **2** | Measurement Domain | `RawGnss` | Post-fit RAIM ($`\text{dof} \ge 2`$), corrected Solution Separation ($`P_B - P_A`$), synthetic-low RAIM streak |
+| **3** | Filter Innovation | All | Pre-fit Mahalanobis NIS $`\nu^\top S^{-1} \nu \sim \chi^2_3`$, anisotropic canyon $`R_k`$ inflation |
+| **4** | Ramp-Off Carry-Off | All | Bounded **frozen-bias `ShadowPropagator`** ($`L \le 12\text{ s}`$, velocity residuals $`O(L)`$ instead of $`O(L^3)`$ position) + two-sided AR(1)-whitened CUSUM ($`\rho = 0.25, k = 0.5, h = 9.0`$) |
 | **5** | Physical Cross-Checks | All | ZUPT/ZARU conflict (transit-flagged safe), `dt`-propagated baro vertical rate check, Cell/Wi-Fi coarse anchor |
 | **6** | Evidence Fusion | All | **Layer bitmask** (prevents L1+L5 dual-band double-counting) + clipped log-odds accumulator + hysteresis FSM |
 
@@ -478,7 +500,7 @@ In `DegradedMultipath`, HPL scales by `3.5×` with a `24.0 m` floor (`vpl` floor
 
 | Crate | Purpose | Guarantees |
 | --- | --- | --- |
-| [`gekkzero-core`](crates/gekkzero-core) | ENU/FLU math, Somigliana gravity, virtual-temp baro, EGM2008 helper, **26-nom / 24-err FEJ-ESKF**, `ShadowPropagator`, $\chi^2$/CUSUM/Solution Separation, `ChaCha8Rng` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
+| [`gekkzero-core`](crates/gekkzero-core) | ENU/FLU math, Somigliana gravity, virtual-temp baro, EGM2008 helper, **26-nom / 24-err FEJ-ESKF**, `ShadowPropagator`, $`\chi^2`$/CUSUM/Solution Separation, `ChaCha8Rng` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
 | [`gekkzero-graph`](crates/gekkzero-graph) | Pure S2-Hilbert encoder (L13–L15, verified bit-exact vs Google `s2geometry`), `.ggtile` v2 (`GGGT`) codec + archive validator, Tier 3 `GraphMatcher` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
 | [`gekkzero-anti-spoof`](crates/gekkzero-anti-spoof) | Layers 0–6 integrity detectors, 2D RF classifier, `i128` clock tracker, outage-aware `TrustFsm` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
 | [`gekkzero-fusion`](crates/gekkzero-fusion) | Bounded monotonic reorder queue, `BaroTracker`, `ThermalBiasSpline`, `MotionCueDetector`, `GekkZeroEngine` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |

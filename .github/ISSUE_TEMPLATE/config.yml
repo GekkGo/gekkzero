@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private)
+    url: https://github.com/GekkGo/gekkzero/security/advisories/new
+    about: Please report FFI, WASM, archive parsing, or spoof-bypass vulnerabilities privately.
+  - name: Architecture RFC (RFC-0001)
+    url: https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md
+    about: Read the peer-verified architecture, math, and honest observability scope before proposing core changes.

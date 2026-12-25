@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a bug, mathematical defect, crash, or spoof-handling regression.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug, unexpected IntegrityState/NavMode, or crash.
+    validations:
+      required: true
+  - type: dropdown
+    id: crate
+    attributes:
+      label: Affected crate / component
+      options:
+        - gekkzero-core
+        - gekkzero-graph
+        - gekkzero-graphc
+        - gekkzero-anti-spoof
+        - gekkzero-fusion
+        - gekkzero-runtime
+        - gekkzero-ffi
+        - gekkzero-wasm / demo
+        - gekkzero-replay / gekkzero-cli
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Capability tier
+      options:
+        - PvtOnly (iOS / Web)
+        - RawGnss (Android API 31+)
+        - MultiAntOrOsnma (Embedded / Robotics)
+        - N/A
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps / command / trace
+      placeholder: Commit SHA, target arch, exact command or .mcap trace details.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
