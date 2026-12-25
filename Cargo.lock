@@ -165,7 +165,6 @@ dependencies = [
  "gekkzero-core",
  "gekkzero-fusion",
  "gekkzero-replay",
- "serde_json",
 ]
 
 [[package]]
@@ -211,7 +210,6 @@ dependencies = [
 name = "gekkzero-replay"
 version = "0.1.0"
 dependencies = [
- "gekkzero-anti-spoof",
  "gekkzero-core",
  "gekkzero-fusion",
  "libm",

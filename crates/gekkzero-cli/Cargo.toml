@@ -7,13 +7,16 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories = ["command-line-utilities", "science::robotics"]
 
 [[bin]]
 name = "gekkzero"
 path = "src/main.rs"
 
 [dependencies]
-serde_json.workspace = true
 gekkzero-core.workspace = true
 gekkzero-fusion.workspace = true
 gekkzero-replay.workspace = true
