@@ -394,8 +394,14 @@ impl Quat {
 pub fn yaw_enu_to_bearing_true_deg(yaw_enu_rad: f64) -> f64 {
     let deg = 90.0 - yaw_enu_rad * RAD_TO_DEG;
     let wrapped = libm::fmod(deg, 360.0);
-    if wrapped < 0.0 {
+    let wrapped = if wrapped < 0.0 {
         wrapped + 360.0
+    } else {
+        wrapped
+    };
+    // `PositionSolution` carries an `f32`, in which 359.999999 is 360.0.
+    if wrapped as f32 >= 360.0 {
+        0.0
     } else {
         wrapped
     }
@@ -407,17 +413,10 @@ pub fn bearing_true_deg_to_yaw_enu(bearing_deg: f64) -> f64 {
     wrap_pi((90.0 - bearing_deg) * DEG_TO_RAD)
 }
 
+/// Wrap an angle to `[-π, π]` (NaN for a non-finite angle).
 #[inline]
-pub fn wrap_pi(mut a: f64) -> f64 {
-    let pi = core::f64::consts::PI;
-    let two_pi = 2.0 * pi;
-    while a > pi {
-        a -= two_pi;
-    }
-    while a < -pi {
-        a += two_pi;
-    }
-    a
+pub fn wrap_pi(a: f64) -> f64 {
+    libm::remainder(a, 2.0 * core::f64::consts::PI)
 }
 
 #[inline]
@@ -566,7 +565,8 @@ pub fn ecef_to_lla(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
     for _ in 0..5 {
         let s = libm::sin(lat);
         let n = WGS84_A / libm::sqrt(1.0 - WGS84_E2 * s * s);
-        alt = p / libm::cos(lat).max(1e-12) - n;
+        // Unlike `p / cos(lat) - n`, this is regular at the poles.
+        alt = p * libm::cos(lat) + z * s - WGS84_A * libm::sqrt(1.0 - WGS84_E2 * s * s);
         lat = libm::atan2(z, p * (1.0 - WGS84_E2 * n / (n + alt)));
     }
     (lat * RAD_TO_DEG, lon * RAD_TO_DEG, alt)
@@ -612,4 +612,38 @@ pub fn invert_spd_small<const M: usize>(a: &[[f64; M]; M]) -> Option<[[f64; M]; 
         }
     }
     Some(inv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn geodetic_height_is_exact_up_to_the_poles() {
+        for lat in [-90.0, -89.999_999, -45.0, 0.0, 25.2, 89.999, 90.0] {
+            let [x, y, z] = lla_to_ecef(lat, 55.27, 1_234.5);
+            let (lat2, _, alt) = ecef_to_lla(x, y, z);
+            assert!((lat2 - lat).abs() < 1e-9, "{lat}: {lat2}");
+            assert!((alt - 1_234.5).abs() < 1e-3, "{lat}: {alt}");
+        }
+    }
+
+    #[test]
+    fn bearing_stays_below_360_in_single_precision() {
+        let north = core::f64::consts::FRAC_PI_2;
+        for yaw in [north, north + 1e-9, north + 1e-7, north - 1e-9, -north, 7.0] {
+            let bearing = yaw_enu_to_bearing_true_deg(yaw) as f32;
+            assert!((0.0..360.0).contains(&bearing), "{yaw}: {bearing}");
+        }
+        assert!((yaw_enu_to_bearing_true_deg(0.0) - 90.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn wrap_pi_terminates_for_any_angle() {
+        let pi = core::f64::consts::PI;
+        assert!((wrap_pi(1.5 * pi) + 0.5 * pi).abs() < 1e-12);
+        assert!((wrap_pi(-7.0 * pi / 3.0) + pi / 3.0).abs() < 1e-12);
+        assert!(wrap_pi(1e300).abs() <= pi);
+        assert!(wrap_pi(f64::INFINITY).is_nan());
+    }
 }

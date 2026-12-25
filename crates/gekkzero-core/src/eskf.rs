@@ -276,7 +276,8 @@ impl FejEskf {
         let f_fej = f_hat;
         let dv_dtheta = r_fej.mul_mat(f_fej.skew()).scale(-dt);
         let dv_dba = r_fej.scale(-dt);
-        let dth_dth = Mat3::IDENTITY.sub_mat(omega_hat.skew().scale(dt));
+        // The exact rotation, not `I - [ω dt]×`: at 40° per step the latter shears the covariance.
+        let dth_dth = Quat::exp(dtheta_net).to_mat3().transpose();
 
         let fej_v_old = self.fej_v;
         self.fej_v = self.fej_v + a_n.scale(dt);
@@ -728,8 +729,24 @@ impl FejEskf {
         Mat3(m)
     }
 
+    /// 1σ of the vehicle's yaw about ENU Up, at most π.
+    ///
+    /// `R_NV = R_NP R_VPᵀ` has the error `δθ - δφ_VP` in the phone frame; its component along Up is
+    /// the heading error, whichever phone axis happens to point up.
     pub fn yaw_std_rad(&self) -> f64 {
-        libm::sqrt(self.cov[IDX_THETA + 2][IDX_THETA + 2].max(0.0))
+        let up = self.q_np.to_mat3().0[2];
+        let mut var = 0.0;
+        for i in 0..3 {
+            for j in 0..3 {
+                var += up[i]
+                    * up[j]
+                    * (self.cov[IDX_THETA + i][IDX_THETA + j]
+                        + self.cov[IDX_PHI_VP + i][IDX_PHI_VP + j]
+                        - self.cov[IDX_THETA + i][IDX_PHI_VP + j]
+                        - self.cov[IDX_PHI_VP + i][IDX_THETA + j]);
+            }
+        }
+        libm::sqrt(var.max(0.0)).min(core::f64::consts::PI)
     }
 
     /// Horizontal protection-level proxy (`k * sqrt(λ_max(P_2D))`).
@@ -869,6 +886,51 @@ mod tests {
         assert!(
             max_err < 1e-6,
             "H_NHC finite-diff max error too large: {max_err}"
+        );
+    }
+
+    #[test]
+    fn yaw_std_follows_up_whatever_way_the_phone_is_mounted() {
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        let sigma = 0.1;
+        // Lying flat, upright in a holder, and lying on its side.
+        for tilt in [
+            Vec3::ZERO,
+            Vec3::new(core::f64::consts::FRAC_PI_2, 0.0, 0.0),
+            Vec3::new(0.0, -1.2, 0.3),
+        ] {
+            let q_np = Quat::from_yaw(0.7).mul(Quat::exp(tilt));
+            eskf.initialize(Vec3::ZERO, Vec3::ZERO, q_np, Quat::IDENTITY);
+            let up = q_np.conj().to_mat3().mul_vec(Vec3::new(0.0, 0.0, 1.0));
+            let up = up.to_array();
+            for i in 0..3 {
+                for j in 0..3 {
+                    eskf.cov[IDX_THETA + i][IDX_THETA + j] = sigma * sigma * up[i] * up[j];
+                    eskf.cov[IDX_PHI_VP + i][IDX_PHI_VP + j] = 0.0;
+                }
+            }
+            assert!((eskf.yaw_std_rad() - sigma).abs() < 1e-9);
+        }
+    }
+
+    /// 40° per sample for one second: a phone tumbling to the floor.
+    #[test]
+    fn fast_rotation_keeps_the_covariance_healthy() {
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        eskf.initialize(Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY, Quat::IDENTITY);
+        let before = eskf.cov[IDX_THETA][IDX_THETA];
+        for _ in 0..50 {
+            eskf.propagate_imu(
+                Vec3::new(0.0, 0.0, 9.8),
+                Vec3::new(20.0, -25.0, 15.0),
+                0.02,
+                1.0,
+            );
+        }
+        let trace: f64 = (0..3).map(|i| eskf.cov[IDX_THETA + i][IDX_THETA + i]).sum();
+        assert!(
+            (3.0 * before..3.0 * before + 0.01).contains(&trace),
+            "{trace}"
         );
     }
 
