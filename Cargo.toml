@@ -43,3 +43,8 @@ codegen-units = 1
 panic = "abort"
 opt-level = 3
 strip = "symbols"
+
+# The scenario tests run minutes of simulated driving. This cuts them from 40 s to 4 s, and
+# overflow checks stay on.
+[profile.test]
+opt-level = 1
