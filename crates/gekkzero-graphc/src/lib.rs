@@ -52,6 +52,11 @@ pub struct QaReport {
     pub unclosed_portal_warnings: Vec<String>,
 }
 
+/// Compile one tile and an archive that holds it. Returns `(archive, tile, qa)`.
+///
+/// The tile is stored under the L13 cell of the origin and holds every road given, including roads
+/// that run into neighbouring cells. Look it up with the origin: a lookup with a position in a
+/// neighbouring cell finds nothing.
 pub fn compile_single_tile(
     origin_lat_deg: f64,
     origin_lon_deg: f64,
@@ -388,6 +393,7 @@ pub fn compile_single_tile(
 }
 
 /// Deterministic **Dubai Demo Corridor** with closed tunnel portal, fork, and stacked deck.
+/// One tile with its origin at 25.20, 55.27; its roads run up to 500 m east into the next cell.
 pub fn build_dubai_demo_corridor() -> (Vec<u8>, Vec<u8>, QaReport) {
     let nodes = vec![
         SourceNode {
