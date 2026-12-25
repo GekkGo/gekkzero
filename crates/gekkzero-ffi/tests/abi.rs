@@ -1,6 +1,8 @@
-//! What a C caller sees: return codes and the solution before a first fix.
+//! What a C caller sees: return codes, the solution before a first fix, and the loss counters.
 
-use gekkzero_core::types::{BaroSample, ImuSample, IntegrityState, NavMode};
+use gekkzero_core::types::{
+    BaroSample, CoarseAnchor, ImuSample, IntegrityState, NavMode, SpeedSample, fault_reasons,
+};
 use gekkzero_ffi::*;
 
 const T0: u64 = 1_000_000_000;
@@ -22,6 +24,14 @@ impl Engine {
         unsafe { gekkzero_engine_push_gnss(self.0, &f) }
     }
 
+    fn speed(&self, s: SpeedSample) -> i32 {
+        unsafe { gekkzero_engine_push_speed(self.0, &s) }
+    }
+
+    fn anchor(&self, a: CoarseAnchor) -> i32 {
+        unsafe { gekkzero_engine_push_coarse_anchor(self.0, &a) }
+    }
+
     fn step(&self, now: u64) -> FfiPositionSolution {
         let mut sol = core::mem::MaybeUninit::uninit();
         unsafe {
@@ -36,6 +46,16 @@ impl Engine {
             assert_eq!(gekkzero_engine_flush(self.0, now, sol.as_mut_ptr()), 0);
             sol.assume_init()
         }
+    }
+
+    /// `(refused, dropped)`
+    fn lost(&self) -> (u64, u64) {
+        let (mut refused, mut dropped) = (0, 0);
+        unsafe {
+            let rc = gekkzero_engine_get_lost_samples(self.0, &mut refused, &mut dropped);
+            assert_eq!(rc, GEKKZERO_OK);
+        }
+        (refused, dropped)
     }
 }
 
@@ -138,4 +158,74 @@ fn step_without_new_samples_keeps_the_position_and_reports_the_outage() {
     assert_eq!(sol.integrity, IntegrityState::JammedDenied as u8);
     assert_eq!(sol.mono_ns, T0 + 2_100_000_000);
     assert!((sol.lat_deg - 25.2).abs() < 1e-3);
+}
+
+#[test]
+fn lost_samples_are_counted() {
+    let eng = Engine::new();
+    assert_eq!(eng.lost(), (0, 0));
+    let mut bad = imu(T0);
+    bad.accel_mps2[0] = f64::NAN;
+    eng.imu(bad);
+    assert_eq!(eng.lost(), (1, 0));
+    // One hour ahead: accepted, because only the next step knows the current time.
+    assert_eq!(eng.imu(imu(T0 + 3_600_000_000_000)), GEKKZERO_OK);
+    eng.step(T0);
+    assert_eq!(eng.lost(), (1, 1));
+    // 300 samples without a step do not fit into the 256-slot queue.
+    for k in 0..300 {
+        eng.imu(imu(T0 + k));
+    }
+    assert_eq!(eng.lost(), (1, 45));
+    let rc = unsafe {
+        gekkzero_engine_get_lost_samples(eng.0, std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    assert_eq!(rc, GEKKZERO_ERR_INVALID_ARG);
+}
+
+#[test]
+fn vehicle_speed_bounds_the_velocity_during_an_outage() {
+    let speed_after_outage = |with_odometer: bool| {
+        let eng = Engine::new();
+        eng.gnss(fix(T0));
+        for k in 0..1_000 {
+            let mono_ns = T0 + k * 10_000_000;
+            // An accelerometer bias of 0.3 m/s^2 along the direction of travel.
+            let mut s = imu(mono_ns);
+            s.accel_mps2[0] = 0.3;
+            eng.imu(s);
+            if with_odometer && k % 10 == 0 {
+                let sample = SpeedSample {
+                    mono_ns,
+                    speed_mps: 20.0,
+                    std_mps: 0.3,
+                };
+                assert_eq!(eng.speed(sample), GEKKZERO_OK);
+            }
+            eng.step(mono_ns);
+        }
+        eng.flush(T0 + 10_000_000_000).vel_enu_mps[0]
+    };
+    let (without, with) = (speed_after_outage(false), speed_after_outage(true));
+    assert!((without - 20.0).abs() > 2.0, "{without}");
+    assert!((with - 20.0).abs() < 0.5, "{with}");
+}
+
+#[test]
+fn a_distant_coarse_anchor_raises_a_conflict() {
+    let faults = |anchor_lat_deg: f64| {
+        let eng = Engine::new();
+        eng.gnss(fix(T0));
+        let anchor = CoarseAnchor {
+            mono_ns: T0 + 1,
+            lat_deg: anchor_lat_deg,
+            lon_deg: 55.27,
+            radius_m: 800.0,
+        };
+        assert_eq!(eng.anchor(anchor), GEKKZERO_OK);
+        eng.gnss(fix(T0 + 100_000_000));
+        eng.flush(T0 + 100_000_000).active_fault_reasons
+    };
+    assert_eq!(faults(25.21) & fault_reasons::CELL_WIFI_CONFLICT, 0);
+    assert_ne!(faults(25.6) & fault_reasons::CELL_WIFI_CONFLICT, 0);
 }

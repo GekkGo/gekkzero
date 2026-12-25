@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::mem::{offset_of, size_of};
 
-use gekkzero_core::types::{BaroSample, ImuSample};
+use gekkzero_core::types::{BaroSample, CoarseAnchor, ImuSample, SpeedSample};
 use gekkzero_ffi::*;
 
 const HEADER: &str = include_str!("../include/gekkzero.h");
@@ -143,6 +143,8 @@ fn struct_layouts_match_the_rust_types() {
         hw_clock_discontinuity_count band_id has_agc agc_level_db median_cn0_resid_dbhz
         cn0_mad_dbhz cross_sv_fading_corr raim_t_stat raim_dof sol_sep_d2 sol_sep_dof
         osnma_status sv_count);
+    assert_layout!(SpeedSample, "GekkZeroSpeedSample", mono_ns speed_mps std_mps);
+    assert_layout!(CoarseAnchor, "GekkZeroCoarseAnchor", mono_ns lat_deg lon_deg radius_m);
     assert_layout!(FfiPositionSolution, "GekkZeroPositionSolution",
         mono_ns utc_ns lat_deg lon_deg alt_ellipsoid_m alt_msl_m cov_enu_m2 vel_enu_mps
         yaw_enu_rad bearing_true_deg yaw_std_rad hpl_m vpl_m hpl_is_overbound

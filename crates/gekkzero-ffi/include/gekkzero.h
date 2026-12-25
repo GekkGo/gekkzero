@@ -188,6 +188,21 @@ typedef struct {
     uint16_t sv_count;
 } GekkZeroRawGnssSummary;
 
+/* Vehicle speed, e.g. from OBD-II, Android Auto or wheel encoders. */
+typedef struct {
+    uint64_t mono_ns;
+    double speed_mps;             /* negative in reverse; skip the sample if the sign is unknown */
+    double std_mps;               /* 1-sigma, must be > 0 */
+} GekkZeroSpeedSample;
+
+/* Coarse network position (cell or Wi-Fi). Only used to cross-check GNSS, never as a position. */
+typedef struct {
+    uint64_t mono_ns;
+    double lat_deg;
+    double lon_deg;
+    float radius_m;               /* reported accuracy; the anchor is ignored if negative or NAN */
+} GekkZeroCoarseAnchor;
+
 /*
  * Until nav_mode leaves GEKKZERO_NAV_INITIALIZING there is no position: latitude and longitude are 0
  * and hpl_m and vpl_m are 1000. Check nav_mode, not integrity: a mock first fix already reports
@@ -236,6 +251,8 @@ GEKKZERO_ASSERT_SIZE(GekkZeroImuSample, 64);
 GEKKZERO_ASSERT_SIZE(GekkZeroBaroSample, 24);
 GEKKZERO_ASSERT_SIZE(GekkZeroGnssFix, 72);
 GEKKZERO_ASSERT_SIZE(GekkZeroRawGnssSummary, 96);
+GEKKZERO_ASSERT_SIZE(GekkZeroSpeedSample, 24);
+GEKKZERO_ASSERT_SIZE(GekkZeroCoarseAnchor, 32);
 GEKKZERO_ASSERT_SIZE(GekkZeroPositionSolution, 200);
 #undef GEKKZERO_ASSERT_SIZE
 #endif
@@ -248,6 +265,16 @@ int32_t gekkzero_engine_push_imu(GekkZeroHandle *handle, const GekkZeroImuSample
 int32_t gekkzero_engine_push_baro(GekkZeroHandle *handle, const GekkZeroBaroSample *sample);
 int32_t gekkzero_engine_push_gnss(GekkZeroHandle *handle, const GekkZeroGnssFix *fix);
 int32_t gekkzero_engine_push_raw_gnss(GekkZeroHandle *handle, const GekkZeroRawGnssSummary *summary);
+int32_t gekkzero_engine_push_speed(GekkZeroHandle *handle, const GekkZeroSpeedSample *sample);
+int32_t gekkzero_engine_push_coarse_anchor(GekkZeroHandle *handle, const GekkZeroCoarseAnchor *anchor);
+
+/*
+ * Samples lost since the handle was created. `refused` counts GEKKZERO_ERR_SAMPLE_REFUSED. `dropped`
+ * counts samples that were accepted but never processed, because they were stamped more than 1 s ahead
+ * of now_mono_ns or because more than 256 were waiting. A growing `dropped` usually means that one
+ * sensor uses a different clock, or that step is called too rarely.
+ */
+int32_t gekkzero_engine_get_lost_samples(GekkZeroHandle *handle, uint64_t *out_refused, uint64_t *out_dropped);
 
 int32_t gekkzero_engine_set_thermal(GekkZeroHandle *handle, uint8_t thermal_state);
 /* 1 while the vehicle itself is being carried (ferry, car train, tow truck). */

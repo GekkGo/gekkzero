@@ -16,8 +16,8 @@ use core::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use gekkzero_core::types::{
-    BaroSample, CapabilityTier, GnssFix, ImuSample, PositionSolution, RawGnssSummary, SensorEvent,
-    ThermalState,
+    BaroSample, CapabilityTier, CoarseAnchor, GnssFix, ImuSample, PositionSolution, RawGnssSummary,
+    SensorEvent, SpeedSample, ThermalState,
 };
 use gekkzero_fusion::{EngineConfig, GekkZeroEngine};
 
@@ -313,6 +313,56 @@ pub unsafe extern "C" fn gekkzero_engine_push_raw_gnss(
         sv_count: r.sv_count,
     };
     push(handle, SensorEvent::RawGnss(conv))
+}
+
+/// # Safety
+/// `handle` and `sample` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gekkzero_engine_push_speed(
+    handle: *mut GekkZeroHandle,
+    sample: *const SpeedSample,
+) -> i32 {
+    if sample.is_null() {
+        return GEKKZERO_ERR_INVALID_ARG;
+    }
+    let s = unsafe { core::ptr::read_unaligned(sample) };
+    push(handle, SensorEvent::Speed(s))
+}
+
+/// # Safety
+/// `handle` and `anchor` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gekkzero_engine_push_coarse_anchor(
+    handle: *mut GekkZeroHandle,
+    anchor: *const CoarseAnchor,
+) -> i32 {
+    if anchor.is_null() {
+        return GEKKZERO_ERR_INVALID_ARG;
+    }
+    let a = unsafe { core::ptr::read_unaligned(anchor) };
+    push(handle, SensorEvent::CoarseAnchor(a))
+}
+
+/// Samples refused by the push functions, and samples accepted but discarded before processing.
+///
+/// # Safety
+/// `handle`, `out_refused` and `out_dropped` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gekkzero_engine_get_lost_samples(
+    handle: *mut GekkZeroHandle,
+    out_refused: *mut u64,
+    out_dropped: *mut u64,
+) -> i32 {
+    if out_refused.is_null() || out_dropped.is_null() {
+        return GEKKZERO_ERR_INVALID_ARG;
+    }
+    with_handle(handle, |eng| {
+        unsafe {
+            core::ptr::write_unaligned(out_refused, eng.rejected_count);
+            core::ptr::write_unaligned(out_dropped, eng.reorder.dropped_count);
+        }
+        GEKKZERO_OK
+    })
 }
 
 /// # Safety
