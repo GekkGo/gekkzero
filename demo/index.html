@@ -3,201 +3,1162 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>GekkZero — Live Zero-GPS & Anti-Spoof WASM Demo</title>
+  <meta name="referrer" content="strict-origin-when-cross-origin" />
+  <meta name="description" content="GekkZero — open-source, #![no_std], zero-alloc, spoof-resistant 6-DoF positioning kernel in Rust compiled to 31.8 KiB WebAssembly." />
+  <title>GekkZero — Open-Source Spoof-Resistant Positioning Research</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --ink: #0a0a0a;
+      color-scheme: light;
       --paper: #ffffff;
-      --surface: #f5f5f4;
-      --line: #e4e4e7;
-      --muted: #66666c;
-      --ok: #10b981;
-      --warn: #f59e0b;
-      --bad: #ef4444;
-      --jam: #6366f1;
+      --surface: #f5f5f3;
+      --surface-2: #efefec;
+      --ink: #101010;
+      --muted: #6e6e70;
+      --line: #e4e4e2;
+      --obsidian: #111111;
+      --obsidian-card: #1a1a19;
+      --obsidian-line: #2d2d2b;
+      --obsidian-ink: #eaeae7;
+      --obsidian-muted: #a1a19d;
+      --brand: #267858;
+      --brand-mint: #79b99e;
+      --brand-focus: #4c947d;
+      --glass-nav: rgba(17, 17, 17, 0.88);
+      --canvas-bg: #fafaf8;
+      --grid-line: #ebebe8;
+      --ok: #267858;
+      --warn: #d97706;
+      --bad: #dc2626;
+      --jam: #4f46e5;
+      --suspect: #ea580c;
+      --recov: #0284c7;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.06);
     }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --paper: #111111;
+      --surface: #1b1b1a;
+      --surface-2: #242422;
+      --ink: #eaeae7;
+      --muted: #a6a6a2;
+      --line: #30302e;
+      --canvas-bg: #161615;
+      --grid-line: #242422;
+      --brand: #79b99e;
+      --ok: #79b99e;
+      --shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+    }
+
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+      font-family: "Outfit", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       background: var(--paper);
       color: var(--ink);
       -webkit-font-smoothing: antialiased;
+      line-height: 1.5;
     }
-    header {
-      background: var(--ink);
-      color: var(--paper);
-      padding: 20px 28px;
+    code, pre, .mono {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    a { color: inherit; }
+    button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible {
+      outline: 2px solid var(--brand-focus);
+      outline-offset: 2px;
+    }
+
+    /* Floating dark-glass pill header (GekkGo visual grammar) */
+    .topbar-wrap {
+      position: sticky;
+      top: 14px;
+      z-index: 40;
+      padding: 0 18px;
+      max-width: 1240px;
+      margin: 14px auto 0;
+    }
+    header.topbar {
+      background: var(--glass-nav);
+      color: var(--obsidian-ink);
+      border: 1px solid var(--obsidian-line);
+      border-radius: 999px;
+      padding: 10px 14px 10px 18px;
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 14px;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
     }
-    .brand { display: flex; align-items: baseline; gap: 12px; }
-    .brand h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
-    .brand span { font-size: 12px; font-family: ui-monospace, SFMono-Regular, monospace; color: #a1a1aa; }
-    .pill {
-      display: inline-flex; align-items: center; gap: 7px;
-      padding: 6px 12px; border-radius: 999px;
-      font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px;
-      background: #18181b; border: 1px solid #27272a; color: #f4f4f5;
+    .brand-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
     }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
-    main { max-width: 1220px; margin: 0 auto; padding: 20px 24px 40px; display: grid; gap: 18px; }
+    .brand-tag {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--obsidian-muted);
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--obsidian-line);
+    }
+    nav.top-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-size: 13px;
+      color: #d4d4d0;
+    }
+    nav.top-links a {
+      text-decoration: none;
+      transition: color 0.15s ease;
+    }
+    nav.top-links a:hover { color: #ffffff; }
+    .top-actions { display: flex; align-items: center; gap: 8px; }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--obsidian-line);
+      background: rgba(255, 255, 255, 0.05);
+      color: var(--obsidian-ink);
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11px;
+      white-space: nowrap;
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--brand-mint);
+      flex-shrink: 0;
+    }
+    .icon-btn {
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border-radius: 999px;
+      border: 1px solid var(--obsidian-line);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--obsidian-ink);
+      font-size: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .nav-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: #ffffff;
+      color: #101010;
+      font-size: 13px;
+      font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .nav-cta:hover { background: #eaeae7; }
+
+    /* Container */
+    main {
+      max-width: 1204px;
+      margin: 0 auto;
+      padding: 20px 18px 40px;
+      display: grid;
+      gap: 56px;
+    }
+
+    /* Dark architectural research hero */
+    .hero {
+      background:
+        radial-gradient(640px 300px at 85% 20%, rgba(121, 185, 158, 0.14), transparent 65%),
+        radial-gradient(480px 260px at 12% 85%, rgba(79, 70, 229, 0.08), transparent 65%),
+        linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px),
+        var(--obsidian);
+      background-size: auto, auto, 42px 42px, 42px 42px, auto;
+      color: var(--obsidian-ink);
+      border: 1px solid var(--obsidian-line);
+      border-radius: 28px;
+      padding: 44px 40px 32px;
+      display: grid;
+      gap: 32px;
+      box-shadow: var(--shadow);
+    }
+    .hero-top {
+      display: grid;
+      grid-template-columns: 1.55fr 1fr;
+      gap: 32px;
+      align-items: center;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid var(--obsidian-line);
+      background: rgba(255, 255, 255, 0.04);
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: 0.06em;
+      color: #cfcfca;
+      width: fit-content;
+      margin-bottom: 16px;
+    }
+    .hero h1 {
+      margin: 0;
+      font-size: clamp(34px, 4.9vw, 58px);
+      line-height: 1.04;
+      letter-spacing: -0.035em;
+      font-weight: 700;
+      color: #ffffff;
+    }
+    .hero-sub {
+      margin: 16px 0 0;
+      font-size: 17px;
+      line-height: 1.55;
+      color: var(--obsidian-muted);
+      max-width: 60ch;
+    }
+    .hero-ctas {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 24px;
+    }
+    .btn-white {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 20px;
+      border-radius: 999px;
+      background: #ffffff;
+      color: #101010;
+      font-weight: 600;
+      font-size: 14px;
+      text-decoration: none;
+      border: 1px solid #ffffff;
+    }
+    .btn-white:hover { background: #eaeae7; }
+    .btn-ghost {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 11px 20px;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--obsidian-ink);
+      font-weight: 500;
+      font-size: 14px;
+      text-decoration: none;
+      border: 1px solid #3a3a37;
+    }
+    .btn-ghost:hover { border-color: #79b99e; color: #ffffff; }
+    .hero-diagram {
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--obsidian-line);
+      border-radius: 20px;
+      padding: 18px;
+    }
+    .hero-metrics {
+      border-top: 1px solid var(--obsidian-line);
+      padding-top: 22px;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 18px;
+    }
+    .hm-k {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--obsidian-muted);
+    }
+    .hm-v {
+      font-size: 28px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      margin-top: 4px;
+      color: #ffffff;
+      font-variant-numeric: tabular-nums;
+    }
+    .hm-s { font-size: 12px; color: var(--obsidian-muted); margin-top: 2px; }
+
+    /* Section headings */
+    section { scroll-margin-top: 86px; display: grid; gap: 18px; }
+    .sec-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 12px;
+    }
+    .sec-kicker {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--brand);
+      font-weight: 600;
+    }
+    h2 {
+      margin: 4px 0 0;
+      font-size: clamp(24px, 3vw, 34px);
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+    }
+    .sec-lead {
+      margin: 0;
+      font-size: 15px;
+      color: var(--muted);
+      max-width: 62ch;
+    }
+
+    /* Interactive WASM Sandbox */
     .controls {
-      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
-      background: var(--surface); border: 1px solid var(--line);
-      border-radius: 16px; padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 9px;
+      align-items: center;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      padding: 12px 14px;
     }
-    select, button {
-      font: inherit; font-size: 13px; border-radius: 10px;
-      border: 1px solid var(--line); background: var(--paper); color: var(--ink);
-      padding: 8px 12px; cursor: pointer; transition: all 0.12s ease;
+    .controls select, .controls button {
+      font: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      border-radius: 12px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--ink);
+      padding: 8px 12px;
+      cursor: pointer;
+      transition: border-color 0.12s ease, background 0.12s ease;
     }
-    button:hover { border-color: var(--ink); }
-    button.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-    button.active { background: var(--bad); color: var(--paper); border-color: var(--bad); }
-    button.jam-active { background: var(--jam); color: var(--paper); border-color: var(--jam); }
+    .controls button:hover, .controls select:hover { border-color: var(--ink); }
+    .controls button.primary {
+      background: var(--ink);
+      color: var(--paper);
+      border-color: var(--ink);
+    }
+    .controls button.active {
+      background: var(--bad);
+      color: #ffffff;
+      border-color: var(--bad);
+    }
+    .controls button.jam-active {
+      background: var(--jam);
+      color: #ffffff;
+      border-color: var(--jam);
+    }
     .sep { width: 1px; height: 26px; background: var(--line); margin: 0 2px; }
     @media (max-width: 960px) { .sep { display: none; } }
-    .grid { display: grid; grid-template-columns: 1.75fr 1fr; gap: 18px; }
-    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
-    .card {
-      background: var(--paper); border: 1px solid var(--line); border-radius: 20px;
-      overflow: hidden;
+
+    .sandbox-grid {
+      display: grid;
+      grid-template-columns: 1.75fr 1fr;
+      gap: 18px;
     }
-    .canvas-wrap { position: relative; background: #fafafa; height: 470px; }
+    .card {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .canvas-wrap {
+      position: relative;
+      background: var(--canvas-bg);
+      height: 470px;
+    }
     canvas { display: block; width: 100%; height: 100%; }
     .legend {
-      position: absolute; top: 14px; left: 14px;
-      background: rgba(255,255,255,0.92); border: 1px solid var(--line);
-      border-radius: 12px; padding: 8px 12px; font-size: 12px;
-      display: flex; gap: 14px; backdrop-filter: blur(8px);
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 7px 12px;
+      font-size: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      opacity: 0.94;
     }
-    .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+    .legend i {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      margin-right: 5px;
+      vertical-align: -1px;
+    }
     .hud-banner {
-      position: absolute; bottom: 14px; left: 14px; right: 14px;
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
-      background: rgba(10,10,10,0.88); color: #fff; border-radius: 12px;
-      padding: 10px 14px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px;
+      position: absolute;
+      bottom: 14px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: rgba(17, 17, 17, 0.90);
+      color: #f4f4f2;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 12px;
+      padding: 9px 13px;
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11.5px;
     }
-    .scrubber { padding: 12px 16px; border-top: 1px solid var(--line); display: flex; align-items: center; gap: 12px; }
-    .scrubber input { flex: 1; accent-color: var(--ink); }
+    .scrubber {
+      padding: 12px 16px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      background: var(--paper);
+    }
+    .scrubber input { flex: 1; accent-color: var(--brand-focus); }
+
     .stats { padding: 18px; display: grid; gap: 14px; align-content: start; }
     .state-box {
-      border-radius: 14px; padding: 14px 16px; border: 1px solid var(--line);
-      display: flex; justify-content: space-between; align-items: center;
+      border-radius: 16px;
+      padding: 14px 16px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
     }
-    .state-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
-    .state-value { font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    .state-label {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+    .state-value { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; }
     .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .kpi { background: var(--surface); border-radius: 12px; padding: 12px; }
-    .kpi .k { font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, monospace; }
-    .kpi .v { font-size: 20px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
-    .bar-wrap { background: var(--surface); border-radius: 12px; padding: 12px; }
-    .bar-track { height: 8px; border-radius: 999px; background: var(--line); overflow: hidden; margin-top: 8px; }
-    .bar-fill { height: 100%; width: 0%; background: var(--ok); transition: width 0.12s linear, background 0.12s linear; }
-    .faults { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; line-height: 1.6; color: var(--muted); }
-    .faults .chip {
-      display: inline-block; margin: 2px 4px 2px 0; padding: 2px 7px; border-radius: 6px;
-      background: #fee2e2; color: #991b1b; font-weight: 600;
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px;
     }
-    .note { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .kpi .k {
+      font-size: 10.5px;
+      color: var(--muted);
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+    }
+    .kpi .v {
+      font-size: 21px;
+      font-weight: 700;
+      margin-top: 3px;
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.02em;
+    }
+    .bar-wrap {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 12px;
+    }
+    .bar-track {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--line);
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .bar-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--ok);
+      transition: width 0.12s linear, background 0.12s linear;
+    }
+    .faults {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11px;
+      line-height: 1.6;
+      color: var(--muted);
+      min-height: 28px;
+    }
+    .faults .chip {
+      display: inline-block;
+      margin: 2px 4px 2px 0;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(220, 38, 38, 0.12);
+      color: #dc2626;
+      border: 1px solid rgba(220, 38, 38, 0.25);
+      font-weight: 600;
+    }
+    :root[data-theme="dark"] .faults .chip { color: #fca5a5; }
+    .note { font-size: 12px; color: var(--muted); line-height: 1.55; margin: 0; }
+
+    /* Content cards & grids */
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 22px;
+      display: grid;
+      gap: 10px;
+      align-content: start;
+    }
+    .panel h3 {
+      margin: 0;
+      font-size: 18px;
+      letter-spacing: -0.02em;
+    }
+    .panel p { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.55; }
+    .eq {
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 12.5px;
+      line-height: 1.65;
+      overflow-x: auto;
+    }
+    .pill-badge {
+      display: inline-block;
+      width: fit-content;
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(38, 120, 88, 0.12);
+      color: var(--brand);
+    }
+    .honest-banner {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-left: 4px solid var(--brand);
+      border-radius: 16px;
+      padding: 16px 20px;
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--ink);
+    }
+
+    /* Architecture SVG wrap */
+    .arch-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      padding: 22px;
+      overflow-x: auto;
+    }
+
+    /* Tables */
+    .table-wrap {
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      overflow-x: auto;
+      background: var(--paper);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    th, td {
+      padding: 12px 15px;
+      text-align: left;
+      border-bottom: 1px solid var(--line);
+      white-space: nowrap;
+    }
+    th {
+      background: var(--surface);
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    tr:last-child td { border-bottom: none; }
+    td.num, th.num { text-align: right; }
+    .ok-txt { color: var(--ok); font-weight: 600; }
+
+    /* Code block */
+    pre.codebox {
+      margin: 0;
+      background: var(--obsidian);
+      color: #e6e6e1;
+      border: 1px solid var(--obsidian-line);
+      border-radius: 18px;
+      padding: 18px 20px;
+      font-size: 12.5px;
+      line-height: 1.65;
+      overflow-x: auto;
+    }
+    .copy-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .copy-btn {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-size: 11px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: var(--paper);
+      color: var(--ink);
+      cursor: pointer;
+    }
+
+    /* Footer */
+    footer.site-footer {
+      max-width: 1204px;
+      margin: 12px auto 24px;
+      padding: 0 18px;
+    }
+    .footer-inner {
+      background: var(--obsidian);
+      color: var(--obsidian-ink);
+      border: 1px solid var(--obsidian-line);
+      border-radius: 26px;
+      padding: 32px 34px;
+      display: grid;
+      gap: 20px;
+    }
+    .footer-top {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+    }
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      font-size: 13px;
+      color: #cfcfca;
+    }
+    .footer-links a { text-decoration: none; }
+    .footer-links a:hover { color: #ffffff; }
+    .footer-fine {
+      font-size: 12px;
+      color: var(--obsidian-muted);
+      line-height: 1.6;
+      border-top: 1px solid var(--obsidian-line);
+      padding-top: 16px;
+    }
+
+    @media (max-width: 980px) {
+      .hero-top { grid-template-columns: 1fr; }
+      .hero-metrics { grid-template-columns: repeat(2, 1fr); }
+      .sandbox-grid { grid-template-columns: 1fr; }
+      .grid-3 { grid-template-columns: 1fr; }
+      .grid-2 { grid-template-columns: 1fr; }
+      nav.top-links { display: none; }
+      .hero { padding: 30px 24px 24px; }
+    }
+    @media (max-width: 600px) {
+      .status-pill { display: none; }
+      .canvas-wrap { height: 390px; }
+      .hero-metrics { grid-template-columns: 1fr 1fr; }
+    }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <h1>GekkZero</h1>
-      <span>Zero-GPS · Spoof-Resistant · Zero-Alloc Rust WASM Engine</span>
-    </div>
-    <div class="pill"><span class="dot" id="wasmDot"></span><span id="wasmStatus">Loading gekkzero_wasm.wasm…</span></div>
-  </header>
+  <div class="topbar-wrap">
+    <header class="topbar">
+      <a class="brand-link" href="#top">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="12" cy="12" r="9.5" stroke="#ffffff" stroke-width="1.8" stroke-opacity="0.9"/>
+          <circle cx="12" cy="12" r="5" stroke="#79b99e" stroke-width="1.6"/>
+          <circle cx="12" cy="12" r="2" fill="#ffffff"/>
+          <line x1="12" y1="1" x2="12" y2="4.5" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
+          <line x1="12" y1="19.5" x2="12" y2="23" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
+          <line x1="1" y1="12" x2="4.5" y2="12" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
+          <line x1="19.5" y1="12" x2="23" y2="12" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <span>GekkZero</span>
+        <span class="brand-tag">RFC-0001</span>
+      </a>
+      <nav class="top-links" aria-label="Primary">
+        <a href="#sandbox">Sandbox</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#physics">Physics</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#contribute">Contribute</a>
+      </nav>
+      <div class="top-actions">
+        <div class="status-pill"><span class="dot" id="wasmDot"></span><span id="wasmStatus">Loading WASM…</span></div>
+        <button class="icon-btn" id="themeBtn" aria-label="Toggle color theme" title="Switch light / dark theme">◐</button>
+        <a class="nav-cta" href="https://github.com/GekkGo/gekkzero" target="_blank" rel="noopener">GitHub ↗</a>
+      </div>
+    </header>
+  </div>
 
-  <main>
-    <div class="controls">
-      <select id="scenarioSelect" aria-label="Scenario">
-        <option value="tunnel">Shindagha 60 s Tunnel Blackout</option>
-        <option value="marina">Dubai Marina Multipath Canyon</option>
-        <option value="teleport">5 km Coastal Teleport Spoof</option>
-        <option value="frogboil">3.5 m/s "Frog-Boil" Ramp Spoof</option>
-        <option value="jammer">Broadband RF Jammer</option>
-        <option value="highway">Clean Sheikh Zayed Rd Cruise</option>
-      </select>
-      <button id="playBtn" class="primary">Pause</button>
-      <button id="resetBtn">Reset</button>
-      <select id="speedSelect" aria-label="Speed">
-        <option value="1">1×</option>
-        <option value="4" selected>4×</option>
-        <option value="10">10×</option>
-      </select>
-      <div class="sep"></div>
-      <button id="injTeleport">Inject +5 km Spoof</button>
-      <button id="injRamp">Toggle Frog-Boil</button>
-      <button id="injDrop">Drop Signal</button>
-    </div>
-
-    <div class="grid">
-      <div class="card">
-        <div class="canvas-wrap">
-          <canvas id="mapCanvas"></canvas>
-          <div class="legend">
-            <span><i style="background:#a1a1aa"></i>Ground Truth</span>
-            <span><i style="background:#ef4444"></i>Raw GNSS</span>
-            <span><i style="background:#0a0a0a"></i>GekkZero Fused</span>
-            <span><i id="hplLegendDot" style="background:rgba(16,185,129,0.35);border:1px solid #10b981"></i>HPL Ring</span>
-          </div>
-          <div class="hud-banner">
-            <span id="hudLeft">t = 0.0 s · Dubai (25.20°N, 55.27°E) · 45°C / 60% RH</span>
-            <span id="hudRight">Loop tick avg (incl. JS): — µs</span>
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero" aria-label="Overview">
+      <div class="hero-top">
+        <div>
+          <div class="eyebrow"><span class="dot"></span><span>APACHE-2.0 OR MIT · #![NO_STD] RUST · 0 HEAP ALLOCS</span></div>
+          <h1>Zero-GPS.<br/>Zero-trust GNSS.<br/>Zero-alloc.</h1>
+          <p class="hero-sub">
+            An open-source, vendor-neutral 6-DoF positioning kernel that cross-checks untrusted satellite signals against real physics — keeping vehicles, maps, drones, and ROS 2 robots locked on the road when GPS dies in tunnels, bounces off glass towers, or gets spoofed.
+          </p>
+          <div class="hero-ctas">
+            <a class="btn-white" href="#sandbox">Run Live WASM Sandbox ↓</a>
+            <a class="btn-ghost" href="https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md" target="_blank" rel="noopener">Read RFC-0001 ↗</a>
+            <a class="btn-ghost" href="#contribute">Contribute / Cite</a>
           </div>
         </div>
-        <div class="scrubber">
-          <span style="font-family:monospace;font-size:12px" id="timeLbl">0.0s</span>
-          <input id="scrub" type="range" min="0" max="75" value="0" step="1" />
-          <span style="font-family:monospace;font-size:12px" id="durLbl">75s</span>
+        <div class="hero-diagram" aria-label="Sensor fusion loop schematic">
+          <svg viewBox="0 0 360 220" width="100%" role="img" aria-label="GekkZero positioning kernel flow">
+            <rect x="10" y="16" width="108" height="36" rx="10" fill="#232321" stroke="#3a3a37"/>
+            <text x="64" y="38" fill="#eaeae7" font-family="JetBrains Mono, monospace" font-size="11" text-anchor="middle">IMU 100 Hz</text>
+            <rect x="10" y="68" width="108" height="36" rx="10" fill="#232321" stroke="#3a3a37"/>
+            <text x="64" y="90" fill="#eaeae7" font-family="JetBrains Mono, monospace" font-size="11" text-anchor="middle">Baro 10 Hz</text>
+            <rect x="10" y="120" width="108" height="36" rx="10" fill="#232321" stroke="#5b2b2b"/>
+            <text x="64" y="142" fill="#fca5a5" font-family="JetBrains Mono, monospace" font-size="11" text-anchor="middle">Untrusted GNSS</text>
+            <rect x="10" y="172" width="108" height="36" rx="10" fill="#232321" stroke="#3a3a37"/>
+            <text x="64" y="194" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">.ggtile v2 (opt)</text>
+
+            <path d="M118 34 L152 86 M118 86 L152 96 M118 138 L152 112 M118 190 L152 128" stroke="#4c947d" stroke-width="1.5" fill="none" stroke-opacity="0.8"/>
+
+            <rect x="152" y="54" width="112" height="106" rx="16" fill="#18221e" stroke="#79b99e" stroke-width="1.5"/>
+            <text x="208" y="84" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">NO_STD KERNEL</text>
+            <text x="208" y="106" fill="#ffffff" font-family="Outfit, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle">24-DoF ESKF</text>
+            <text x="208" y="126" fill="#cfcfca" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Layers 0–6 + FSM</text>
+            <text x="208" y="144" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Shadow L ≤ 12 s</text>
+
+            <path d="M264 107 L286 107" stroke="#79b99e" stroke-width="1.8"/>
+            <polygon points="285,102 293,107 285,112" fill="#79b99e"/>
+
+            <rect x="293" y="64" width="58" height="86" rx="12" fill="#232321" stroke="#3a3a37"/>
+            <text x="322" y="92" fill="#eaeae7" font-family="JetBrains Mono, monospace" font-size="9" text-anchor="middle">200 B</text>
+            <text x="322" y="108" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="9" text-anchor="middle">HPL/VPL</text>
+            <text x="322" y="124" fill="#eaeae7" font-family="JetBrains Mono, monospace" font-size="9" text-anchor="middle">State</text>
+            <text x="322" y="139" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="8.5" text-anchor="middle">u64 mask</text>
+          </svg>
         </div>
       </div>
 
-      <div class="card stats">
-        <div class="state-box" id="stateBox">
-          <div>
-            <div class="state-label">Integrity State</div>
-            <div class="state-value" id="stateVal">Uninit</div>
-          </div>
-          <div style="text-align:right">
-            <div class="state-label">Nav Mode</div>
-            <div style="font-weight:600;font-size:13px" id="navVal">Initializing</div>
-          </div>
-        </div>
-
-        <div class="kpi-grid">
-          <div class="kpi"><div class="k">Error vs GT</div><div class="v" id="errVal">0.0 m</div></div>
-          <div class="kpi"><div class="k">HPL (Protection)</div><div class="v" id="hplVal">— m</div></div>
-          <div class="kpi"><div class="k">Bearing (True)</div><div class="v" id="brgVal">—°</div></div>
-          <div class="kpi"><div class="k">Alt (EGM2008 MSL)</div><div class="v" id="altVal">— m</div></div>
-        </div>
-
-        <div class="bar-wrap">
-          <div style="display:flex;justify-content:space-between;font-size:12px">
-            <span style="color:var(--muted);font-family:monospace">SPOOF POSTERIOR</span>
-            <span id="scoreVal" style="font-weight:700;font-family:monospace">0.00</span>
-          </div>
-          <div class="bar-track"><div class="bar-fill" id="scoreFill"></div></div>
-        </div>
-
+      <div class="hero-metrics">
         <div>
-          <div class="state-label" style="margin-bottom:6px">Active Fault Flags (u64 bitmask)</div>
-          <div class="faults" id="faultsBox">None — all observable layers clean.</div>
+          <div class="hm-k">Clean Highway ATE 2D</div>
+          <div class="hm-v">0.92 m</div>
+          <div class="hm-s">Dubai synthetic benchmark</div>
         </div>
+        <div>
+          <div class="hm-k">Marina Canyon False Spoofs</div>
+          <div class="hm-v">0</div>
+          <div class="hm-s">0.87 m ATE · DegradedMultipath</div>
+        </div>
+        <div>
+          <div class="hm-k">WASM Core Payload</div>
+          <div class="hm-v">31.8 KiB</div>
+          <div class="hm-s">gzipped · zero bundler</div>
+        </div>
+        <div>
+          <div class="hm-k">RT Tick p99 (100 Hz)</div>
+          <div class="hm-v">25–32 µs</div>
+          <div class="hm-s">0 allocs over 100k ticks</div>
+        </div>
+      </div>
+    </section>
 
-        <p class="note">
-          Runs the real <code>#![no_std]</code> Rust 24-DoF FEJ-ESKF + Layers 0–6 anti-spoofing engine compiled directly to <code>gekkzero_wasm.wasm</code> (zero bundler, zero heap allocator). Synthetic Dubai physics trace (<code>g = 9.7897 m/s²</code>, <code>H<sub>v</sub> = 9,534 m</code> at 45°C/60% RH, <code>N = −27.2 m</code> geoid). This browser demo runs graph-free; <code>gekkzero-graph</code> / <code>gekkzero-graphc</code> carry the <code>.ggtile</code> v2 + Tier 3 road-graph foundation.
+    <!-- Section 1: Interactive Sandbox -->
+    <section id="sandbox">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Interactive Research Artifact</div>
+          <h2>Live WASM Positioning &amp; Anti-Spoof Sandbox</h2>
+        </div>
+        <p class="sec-lead">
+          Scrub a 60 s Dubai tunnel blackout, inspect urban glass-canyon multipath handling, or inject live spoofing attacks directly into the compiled <code>#![no_std]</code> Rust kernel.
         </p>
       </div>
-    </div>
+
+      <div class="controls">
+        <select id="scenarioSelect" aria-label="Scenario">
+          <option value="tunnel">Shindagha 60 s Tunnel Blackout</option>
+          <option value="marina">Dubai Marina Multipath Canyon</option>
+          <option value="teleport">5 km Coastal Teleport Spoof</option>
+          <option value="frogboil">3.5 m/s "Frog-Boil" Ramp Spoof</option>
+          <option value="jammer">Broadband RF Jammer</option>
+          <option value="highway">Clean Sheikh Zayed Rd Cruise</option>
+        </select>
+        <button id="playBtn" class="primary">Pause</button>
+        <button id="resetBtn">Reset</button>
+        <select id="speedSelect" aria-label="Speed">
+          <option value="1">1×</option>
+          <option value="4" selected>4×</option>
+          <option value="10">10×</option>
+        </select>
+        <div class="sep"></div>
+        <button id="injTeleport">Inject +5 km Spoof</button>
+        <button id="injRamp">Toggle Frog-Boil</button>
+        <button id="injDrop">Drop Signal</button>
+      </div>
+
+      <div class="sandbox-grid">
+        <div class="card">
+          <div class="canvas-wrap">
+            <canvas id="mapCanvas"></canvas>
+            <div class="legend">
+              <span><i style="background:#a1a1aa"></i>Ground Truth</span>
+              <span><i style="background:#dc2626"></i>Raw GNSS</span>
+              <span><i style="background:var(--ink)"></i>GekkZero Fused</span>
+              <span><i id="hplLegendDot" style="background:rgba(38,120,88,0.35);border:1px solid #267858"></i>HPL Ring</span>
+            </div>
+            <div class="hud-banner">
+              <span id="hudLeft">t = 0s · Dubai (25.20°N, 55.27°E)</span>
+              <span id="hudRight">Loop tick avg (incl. JS): — µs</span>
+            </div>
+          </div>
+          <div class="scrubber">
+            <span class="mono" style="font-size:12px" id="timeLbl">0s</span>
+            <input id="scrub" type="range" min="0" max="110" value="0" step="1" aria-label="Timeline scrubber" />
+            <span class="mono" style="font-size:12px" id="durLbl">110s</span>
+          </div>
+        </div>
+
+        <div class="card stats">
+          <div class="state-box" id="stateBox">
+            <div>
+              <div class="state-label">Integrity State</div>
+              <div class="state-value" id="stateVal">Uninit</div>
+            </div>
+            <div style="text-align:right">
+              <div class="state-label">Nav Mode</div>
+              <div style="font-weight:600;font-size:14px" id="navVal">Initializing</div>
+            </div>
+          </div>
+
+          <div class="kpi-grid">
+            <div class="kpi"><div class="k">Error vs GT</div><div class="v" id="errVal">0.0 m</div></div>
+            <div class="kpi"><div class="k">HPL (Protection)</div><div class="v" id="hplVal">— m</div></div>
+            <div class="kpi"><div class="k">Bearing (True)</div><div class="v" id="brgVal">—°</div></div>
+            <div class="kpi"><div class="k">Alt (EGM2008 MSL)</div><div class="v" id="altVal">— m</div></div>
+          </div>
+
+          <div class="bar-wrap">
+            <div style="display:flex;justify-content:space-between;font-size:11px" class="mono">
+              <span style="color:var(--muted)">SPOOF POSTERIOR</span>
+              <span id="scoreVal" style="font-weight:600">0.00</span>
+            </div>
+            <div class="bar-track"><div class="bar-fill" id="scoreFill"></div></div>
+          </div>
+
+          <div>
+            <div class="state-label" style="margin-bottom:6px">Active Fault Flags (u64 bitmask)</div>
+            <div class="faults" id="faultsBox">None — all observable layers clean.</div>
+          </div>
+
+          <p class="note">
+            Executes the real Rust <code>gekkzero_wasm.wasm</code> binary locally in-browser (synthetic Dubai physics: <code>g = 9.7897 m/s²</code>, <code>H<sub>v</sub> = 9,534 m</code> at 45°C / 60% RH, <code>N = −27.2 m</code>). An asterisk (<code>m*</code>) marks non-nominal states where <code>hpl_is_overbound = false</code>. This browser demo runs graph-free; <code>gekkzero-graph</code> / <code>gekkzero-graphc</code> carry the <code>.ggtile</code> v2 road-graph foundation.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Plain English + System Architecture -->
+    <section id="architecture">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Architecture &amp; Design</div>
+          <h2>Sits Underneath Any Map — Zero UI, Vendor-Neutral</h2>
+        </div>
+        <p class="sec-lead">
+          Apple Maps, Google Maps, MapLibre, Valhalla, drones, and ROS 2 robots can all consume the same deterministic 200-byte <code>PositionSolution</code> contract without changing renderers.
+        </p>
+      </div>
+
+      <div class="grid-3">
+        <div class="panel">
+          <span class="pill-badge">Tunnels &amp; Garages</span>
+          <h3>Seamless dead reckoning</h3>
+          <p>When concrete cuts satellite signals, GekkZero rides on IMU turns, accelerations, non-holonomic vehicle constraints, and median-filtered barometer pressure — then re-acquires cleanly at the tunnel exit without falsely accusing real GPS of spoofing.</p>
+        </div>
+        <div class="panel">
+          <span class="pill-badge">Glass Canyons</span>
+          <h3>Honest uncertainty, no panic</h3>
+          <p>Reflections off glass skyscrapers scatter satellite timing. Instead of yelling “spoofing!” or pretending the fix is 3 m accurate, GekkZero shifts to <code>DegradedMultipath</code> and widens its HPL ring honestly.</p>
+        </div>
+        <div class="panel">
+          <span class="pill-badge">RF Attacks</span>
+          <h3>Spoof-resistant cross-checks</h3>
+          <p>Teleports, broadband jammers, overpowering fake transmitters, clock jumps, and slow “frog-boil” carry-offs are caught across 7 orthogonal layers — keeping trusted physics intact.</p>
+        </div>
+      </div>
+
+      <div class="arch-card" aria-label="Multi-rate execution architecture">
+        <svg viewBox="0 0 980 215" width="100%" role="img" aria-label="GekkZero multi-rate execution pipeline">
+          <defs>
+            <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 0 L 10 5 L 0 10 z" fill="#4c947d"/>
+            </marker>
+          </defs>
+          <!-- Column 1: OS -->
+          <rect x="12" y="20" width="160" height="175" rx="16" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-dasharray="4 4"/>
+          <text x="92" y="42" fill="#6e6e70" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">HOST OS PRODUCERS</text>
+          <rect x="28" y="56" width="128" height="32" rx="8" fill="#111111"/><text x="92" y="76" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">IMU + Die Temp</text>
+          <rect x="28" y="98" width="128" height="32" rx="8" fill="#111111"/><text x="92" y="118" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">Unfused Baro</text>
+          <rect x="28" y="140" width="128" height="32" rx="8" fill="#111111"/><text x="92" y="160" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">GNSS (PVT / Raw)</text>
+
+          <!-- Arrows to rings -->
+          <line x1="156" y1="72" x2="208" y2="72" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
+          <line x1="156" y1="114" x2="208" y2="114" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
+          <line x1="156" y1="156" x2="208" y2="156" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <!-- Column 2: rtrb -->
+          <rect x="212" y="48" width="132" height="128" rx="14" fill="#267858" fill-opacity="0.1" stroke="#267858" stroke-opacity="0.45"/>
+          <text x="278" y="80" fill="#267858" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600" text-anchor="middle">rtrb SPSC RINGS</text>
+          <text x="278" y="102" fill="currentColor" font-family="Outfit, sans-serif" font-size="12" text-anchor="middle">Wait-free bounded</text>
+          <text x="278" y="120" fill="currentColor" font-family="Outfit, sans-serif" font-size="12" text-anchor="middle">drain (64 / stream)</text>
+          <text x="278" y="146" fill="#6e6e70" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">CLOCK_BOOTTIME</text>
+
+          <line x1="344" y1="112" x2="386" y2="112" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <!-- Column 3: RT Thread -->
+          <rect x="390" y="18" width="356" height="178" rx="18" fill="#111111" stroke="#2d2d2b"/>
+          <text x="568" y="40" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600" text-anchor="middle">SINGLE-OWNER 100 HZ RT THREAD · #![NO_STD] · 0 ALLOC</text>
+          <rect x="410" y="54" width="150" height="52" rx="10" fill="#1f1f1d" stroke="#363635"/>
+          <text x="485" y="77" fill="#fff" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">24-DoF FEJ-ESKF</text>
+          <text x="485" y="94" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Coning · Scull · NHC</text>
+          <rect x="576" y="54" width="150" height="52" rx="10" fill="#1f1f1d" stroke="#363635"/>
+          <text x="651" y="77" fill="#fff" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">Layers 0–6 &amp; FSM</text>
+          <text x="651" y="94" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">2D AGC · i128 Clock</text>
+          <rect x="410" y="120" width="150" height="52" rx="10" fill="#1f1f1d" stroke="#363635"/>
+          <text x="485" y="143" fill="#fff" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">Shadow + Baro</text>
+          <text x="485" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">L ≤ 12 s · Median-5</text>
+          <rect x="576" y="120" width="150" height="52" rx="10" fill="#1f1f1d" stroke="#363635"/>
+          <text x="651" y="143" fill="#fff" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">Tier 3 Graph</text>
+          <text x="651" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">.ggtile v2 · K_max 16</text>
+
+          <line x1="746" y1="112" x2="788" y2="112" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
+
+          <!-- Column 4: Outputs -->
+          <rect x="792" y="20" width="176" height="175" rx="16" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-dasharray="4 4"/>
+          <text x="880" y="42" fill="#6e6e70" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">BINDINGS &amp; HOSTS</text>
+          <rect x="808" y="56" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="76" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">C11 ABI (200 B)</text>
+          <rect x="808" y="98" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="118" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">WASM (31.8 KiB)</text>
+          <rect x="808" y="140" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Maps · ROS 2 · MAV</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- Section 3: Physics & Math -->
+    <section id="physics">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Physics &amp; Mathematics</div>
+          <h2>First-Principles Estimation, Zero Shortcuts</h2>
+        </div>
+        <p class="sec-lead">
+          Canonical ENU world frame, FLU vehicle body frame (REP-103), Hamilton quaternions, and <code>libm</code> transcendentals for bit-exact determinism across <code>x86_64</code>, <code>aarch64</code>, and <code>wasm32</code>.
+        </p>
+      </div>
+
+      <div class="grid-2">
+        <div class="panel">
+          <h3>26-Nominal / 24-Error-DoF FEJ-ESKF</h3>
+          <p>Right-multiplicative attitude error with First-Estimates Jacobians, Joseph-form updates, and full 24×24 congruence reset on both <code>q<sub>np</sub></code> and <code>q<sub>vp</sub></code> so Schur-complement PSD is strictly preserved.</p>
+          <div class="eq">
+            Δv<sub>scull</sub> = (1/12) (Δθ<sub>k−1</sub> × Δv<sub>k</sub> + Δv<sub>k−1</sub> × Δθ<sub>k</sub>)<br/>
+            P ← (I − K H) P (I − K H)<sup>T</sup> + K R K<sup>T</sup><br/>
+            P ← G P G<sup>T</sup>, &nbsp; G<sub>θθ</sub> = I − ½ [δθ̂]<sub>×</sub>
+          </div>
+        </div>
+        <div class="panel">
+          <h3>Virtual-Temp Barometer &amp; Geoid</h3>
+          <p>Standard ISA (<code>8,434 m</code>) errs by <strong>13.0%</strong> in Dubai summer (45°C, 60% RH, <code>T<sub>v</sub> ≈ 52°C</code>). A 5-sample median precedes the <code>&gt; 60 Pa/s</code> blanking gate without mutating <code>P<sub>ref</sub></code>.</p>
+          <div class="eq">
+            H(T<sub>v</sub>) = (R<sub>d</sub> · T<sub>v</sub>) / g(φ, h) = 9,534 m<br/>
+            Δh = −H(T<sub>v</sub>) · ln(P<sub>med,5</sub> / P<sub>ref</sub>)<br/>
+            H<sub>MSL</sub> = h<sub>WGS84</sub> − N<sub>EGM2008</sub> &nbsp; (UAE ≈ −27.2 m)
+          </div>
+        </div>
+        <div class="panel">
+          <h3>Layers 0–6 Anti-Spoofing</h3>
+          <p>Prevents L1+L5 double-counting via a <code>layers_mask</code> bitmask, computes Android <code>GnssClock</code> deltas in exact <code>i128</code> (zero 256 ns <code>f64</code> ULP loss), and uses corrected nested BLUE solution separation.</p>
+          <div class="eq">
+            P<sub>Δ</sub> = P<sub>B</sub> − P<sub>A</sub> &nbsp; (never P<sub>A</sub> + P<sub>B</sub>)<br/>
+            t<sub>GNSS</sub> = TimeNanos − (FullBiasNanos + BiasNanos)<br/>
+            2D RF classifier: (ΔAGC, ΔC/N0, MAD)
+          </div>
+        </div>
+        <div class="panel">
+          <h3>Outage-Aware Recovery (Fixes Deadlock)</h3>
+          <p>After a 60 s tunnel, raw DR drift exceeds χ²(3) gates. GekkZero validates Doppler velocity, RF cleanliness, and incremental + cumulative displacement before re-anchoring — while covariance-bounding fix #1 against 1-frame jam hijacks.</p>
+          <div class="eq">
+            d<sub>fix1</sub> ≤ 4.5 σ<sub>p,2D</sub> + 3 σ<sub>h</sub> + 40 m<br/>
+            Dwell: 6 s tunnel · 15 → 120 s post-spoof<br/>
+            Baselines adapt strictly inside Nominal
+          </div>
+        </div>
+      </div>
+
+      <div class="honest-banner">
+        <strong>Honest Scope:</strong> GekkZero does <em>not</em> claim “100% spoof-proof” positioning on a single-antenna smartphone. Cold-starting inside a matched-power multi-constellation spoof bubble (especially on closed <code>PvtOnly</code> OSes like iOS that hide raw pseudoranges and AGC) is fundamentally unobservable in software. GekkZero surfaces that limitation directly via <code>hpl_m</code>, <code>vpl_m</code>, and <code>hpl_is_overbound</code>.
+      </div>
+    </section>
+
+    <!-- Section 4: Benchmark Scorecard -->
+    <section id="benchmarks">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Reproducible Evaluation</div>
+          <h2>Verified Release Benchmark Scorecard</h2>
+        </div>
+        <p class="sec-lead">
+          <code>cargo run --release -p gekkzero-cli -- bench --verify-determinism</code> · <code>RawGnss</code> tier · <code>seed = 42</code> · <strong>0</strong> heap allocations over 100k ticks · Determinism: <span class="ok-txt">PASS</span>.
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Scenario (Synthetic Dubai Trace)</th>
+              <th class="num">ATE 2D (m)</th>
+              <th class="num">Max (m)</th>
+              <th class="num">Tunnel Exit (m)</th>
+              <th class="num">Spoof TTD (s)</th>
+              <th class="num">FP Spoof</th>
+              <th>Jam / MP</th>
+              <th class="num">Tick p99 (µs)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>clean_highway</code></td><td class="num"><strong>0.92</strong></td><td class="num">2.41</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/-</td><td class="num">31.6</td></tr>
+            <tr><td><code>dubai_marina_multipath</code></td><td class="num"><strong>0.87</strong></td><td class="num">2.24</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/M</td><td class="num">32.1</td></tr>
+            <tr><td><code>shindagha_tunnel_60s</code> <em>(graph-free)</em></td><td class="num">115.65</td><td class="num">236.83</td><td class="num">236.8</td><td class="num">—</td><td class="num ok-txt">0</td><td>J/-</td><td class="num">25.5</td></tr>
+            <tr><td><code>spoof_teleport_5km</code></td><td class="num">4.41</td><td class="num">11.60</td><td class="num">—</td><td class="num"><strong>1.0</strong></td><td class="num ok-txt">0</td><td>-/-</td><td class="num">26.1</td></tr>
+            <tr><td><code>spoof_frog_boil_2mps</code> <em>(3.5 m/s ramp)</em></td><td class="num">6.33</td><td class="num">18.07</td><td class="num">—</td><td class="num"><strong>1.0</strong></td><td class="num ok-txt">0</td><td>-/-</td><td class="num">25.8</td></tr>
+            <tr><td><code>broadband_jammer</code></td><td class="num">5.35</td><td class="num">12.38</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>J/-</td><td class="num">25.8</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">
+        All traces above are deterministic synthetic Dubai physics benchmarks; real dual-phone RTK ground-truth recordings (<code>gekkzero-dubai-bench</code>) are the next validation milestone. C11 ABI struct parity verified on both <code>aarch64-apple-darwin</code> and <code>x86_64-linux-gnu</code>: <code>ImuSample = 64 B</code> · <code>BaroSample = 24 B</code> · <code>GnssFix = 72 B</code> · <code>RawGnssSummary = 96 B</code> · <code>PositionSolution = 200 B</code>.
+      </p>
+    </section>
+
+    <!-- Section 5: Contribute & Cite -->
+    <section id="contribute">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Open Source &amp; Community</div>
+          <h2>Build With Us — PRs &amp; Field Traces Welcome</h2>
+        </div>
+        <p class="sec-lead">
+          Incubated under <strong>GekkGo</strong> as a vendor-neutral open standard dual-licensed <code>Apache-2.0 OR MIT</code>. ODbL road-graph packs (<code>.ggtile</code>) stay strictly separated from proprietary sidecars.
+        </p>
+      </div>
+
+      <div class="grid-3">
+        <div class="panel">
+          <h3>Real-world .mcap traces</h3>
+          <p>Dual-phone iOS + Android drives through tunnels, glass canyons, interchanges, and spiral garages — plus public loaders for GSDC, UrbanNav, EuRoC MAV, IO-VNBD, and OxIOD.</p>
+        </div>
+        <div class="panel">
+          <h3>3D graph &amp; bindings</h3>
+          <p>OSM/Overture PBF ingestion in <code>gekkzero-graphc</code>, cryptographic <code>blake3</code> digests, <code>uniffi</code> Swift/Kotlin packages, Python wheels, and ROS 2 / MAVLink adapters.</p>
+        </div>
+        <div class="panel">
+          <h3>Adversarial verification</h3>
+          <p>Fuzzing / <code>proptest</code> on <code>.ggtile</code> &amp; C11 FFI decoders, isolated Layer 4 CUSUM calibration on real AR(1) canyon logs, and <code>s<sub>gz</sub></code> spiral-ramp gyro scale-factor ablations.</p>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div>
+          <div class="copy-row">
+            <span class="state-label">Quickstart</span>
+            <button class="copy-btn" data-copy="quickstartCode">Copy</button>
+          </div>
+          <pre class="codebox" id="quickstartCode">git clone https://github.com/GekkGo/gekkzero.git
+cd gekkzero
+cargo test --workspace --exclude gekkzero-wasm --release
+cargo run --release -p gekkzero-cli -- bench --verify-determinism
+./demo/build.sh</pre>
+        </div>
+        <div>
+          <div class="copy-row">
+            <span class="state-label">Cite GekkZero (BibTeX)</span>
+            <button class="copy-btn" data-copy="bibCode">Copy</button>
+          </div>
+          <pre class="codebox" id="bibCode">@software{gekkzero2026,
+  title  = {GekkZero: Open-Source, Spoof-Resistant,
+            Zero-Alloc 6-DoF Positioning Engine},
+  author = {GekkGo Contributors},
+  year   = {2026},
+  url    = {https://github.com/GekkGo/gekkzero},
+  license = {Apache-2.0 OR MIT}
+}</pre>
+        </div>
+      </div>
+    </section>
   </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-top">
+        <a class="brand-link" href="#top">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.5" stroke="#ffffff" stroke-width="1.8"/>
+            <circle cx="12" cy="12" r="5" stroke="#79b99e" stroke-width="1.6"/>
+            <circle cx="12" cy="12" r="2" fill="#ffffff"/>
+          </svg>
+          <span>GekkZero</span>
+          <span class="brand-tag">by GekkGo</span>
+        </a>
+        <div class="footer-links">
+          <a href="#sandbox">Sandbox</a>
+          <a href="https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md" target="_blank" rel="noopener">RFC-0001</a>
+          <a href="https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
+          <a href="https://github.com/GekkGo/gekkzero/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
+          <a href="https://github.com/GekkGo/gekkzero/blob/main/GOVERNANCE.md" target="_blank" rel="noopener">Governance</a>
+          <a href="https://github.com/GekkGo/gekkzero" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://gekkgo.com" target="_blank" rel="noopener">gekkgo.com</a>
+        </div>
+      </div>
+      <div class="footer-fine">
+        © 2026 GekkGo Contributors · Dual-licensed <strong>Apache-2.0 OR MIT</strong>. Compiled <code>.ggtile</code> road-graph packs remain physically separate under ODbL v1.0.
+        Interactive figures run a deterministic synthetic Dubai physics trace in local WebAssembly; no telemetry or location data leaves your browser.
+        Apple Maps, CarPlay, Google Maps, Android, MapLibre, and ROS 2 are trademarks of their respective owners; GekkZero is an independent open-source positioning kernel.
+      </div>
+    </div>
+  </footer>
 
   <script>
     const STATES = ["Uninit","Nominal","DegradedMultipath","JammedDenied","SuspectSpoof","ConfirmedSpoof","RecoveryAcquisition"];
@@ -210,9 +1171,9 @@
       "CELL_WIFI_CONFLICT","GRAPH_IMPLAUSIBLE"
     ];
     const STATE_COLOR = {
-      Uninit: "#71717a", Nominal: "#10b981", DegradedMultipath: "#f59e0b",
-      JammedDenied: "#6366f1", SuspectSpoof: "#f97316", ConfirmedSpoof: "#ef4444",
-      RecoveryAcquisition: "#0ea5e9"
+      Uninit: "#71717a", Nominal: "#267858", DegradedMultipath: "#d97706",
+      JammedDenied: "#4f46e5", SuspectSpoof: "#ea580c", ConfirmedSpoof: "#dc2626",
+      RecoveryAcquisition: "#0284c7"
     };
 
     const ORIGIN_LAT = 25.20, ORIGIN_LON = 55.27, ORIGIN_ALT = -17.2;
@@ -227,6 +1188,14 @@
     let manualTeleport = false, manualRamp = false, manualDrop = false;
     let lastTickMs = 0;
     let rafId = null;
+
+    function isDark() {
+      return document.documentElement.getAttribute("data-theme") === "dark";
+    }
+    function stateColorForTheme(stName) {
+      if (stName === "Nominal" && isDark()) return "#79b99e";
+      return STATE_COLOR[stName] || (isDark() ? "#eaeae7" : "#101010");
+    }
 
     function enuToLla(x, y, z) {
       return [ORIGIN_LAT + y / M_PER_DEG_LAT, ORIGIN_LON + x / M_PER_DEG_LON, ORIGIN_ALT + z];
@@ -312,7 +1281,6 @@
       document.getElementById("scrub").max = dur;
       document.getElementById("durLbl").textContent = dur + "s";
       document.getElementById("scrub").value = 0;
-      // Prime t = 0 IMU + baro at exact monoNs = 1s (matches scenarios.rs step 0).
       pushImuAndBaro(0, 1_000_000_000n, true);
       if (runInitial) {
         stepOneSecond();
@@ -328,7 +1296,6 @@
       const monoNs = BigInt(t + 1) * 1_000_000_000n;
       const tStart = performance.now();
 
-      // Emit GT + GNSS at exact timestamp matching current sim pose (zero phase skew!).
       sim.gt.push([sim.x, sim.y]);
 
       const autoTunnel = kind === "tunnel" && t >= 20 && t <= 80;
@@ -382,7 +1349,6 @@
       sim.lastSol = { st, nm, hpl, hplOverbound, score, altMsl, brg, fl, err };
       sim.displayT = t;
 
-      // Advance 100 IMU ticks (and 10 Hz baro) to reach exact t + 1.00s for the next GNSS fix.
       let ticks = 1;
       if (t < sim.dur) {
         const baseNs = BigInt(t + 1) * 1_000_000_000n;
@@ -416,7 +1382,11 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // Fit view to Ground Truth + GekkZero + active HPL ring so large tunnel rings never clip!
+      const cs = getComputedStyle(document.documentElement);
+      const gridColor = cs.getPropertyValue("--grid-line").trim() || "#ebebe8";
+      const fusedColor = isDark() ? "#eaeae7" : "#101010";
+      const puckCore = isDark() ? "#111111" : "#ffffff";
+
       const lastE = sim.est[sim.est.length - 1];
       const safeEx = Number.isFinite(lastE[0]) ? lastE[0] : 0;
       const safeEy = Number.isFinite(lastE[1]) ? lastE[1] : 0;
@@ -434,15 +1404,14 @@
       maxX = Math.max(maxX, safeEx + lastHplPad);
       minY = Math.min(minY, safeEy - lastHplPad);
       maxY = Math.max(maxY, safeEy + lastHplPad);
-      const padM = 45;
+      const padM = 48;
       const spanX = Math.max(240, maxX - minX + padM * 2);
       const spanY = Math.max(180, maxY - minY + padM * 2);
       const scale = Math.min(w / spanX, h / spanY);
       const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5;
       const toPx = (x, y) => [w * 0.5 + (x - cx) * scale, h * 0.5 - (y - cy) * scale];
 
-      // Subtle metric grid
-      ctx.strokeStyle = "#ececef"; ctx.lineWidth = 1;
+      ctx.strokeStyle = gridColor; ctx.lineWidth = 1;
       const step = 100;
       const gx0 = Math.floor((cx - w / (2 * scale)) / step) * step;
       const gx1 = cx + w / (2 * scale);
@@ -457,22 +1426,19 @@
         ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(w, py); ctx.stroke();
       }
 
-      // Ground truth dashed line
       ctx.setLineDash([5, 5]); ctx.strokeStyle = "#a1a1aa"; ctx.lineWidth = 2;
       ctx.beginPath();
       sim.gt.forEach(([x, y], i) => { const [px, py] = toPx(x, y); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
       ctx.stroke(); ctx.setLineDash([]);
 
-      // Raw GNSS dots
       for (const r of sim.raw) {
         if (!r || !Number.isFinite(r[0]) || !Number.isFinite(r[1])) continue;
         const [px, py] = toPx(r[0], r[1]);
-        ctx.fillStyle = "rgba(239,68,68,0.65)";
+        ctx.fillStyle = "rgba(220,38,38,0.68)";
         ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI * 2); ctx.fill();
       }
 
-      // GekkZero fused polyline
-      ctx.strokeStyle = "#0a0a0a"; ctx.lineWidth = 2.8;
+      ctx.strokeStyle = fusedColor; ctx.lineWidth = 2.8;
       ctx.beginPath();
       let started = false;
       for (const [x, y] of sim.est) {
@@ -482,22 +1448,20 @@
       }
       ctx.stroke();
 
-      // Current HPL ring & puck
       const [px, py] = toPx(safeEx, safeEy);
       const stName = STATES[lastE[2]] || "Uninit";
-      const col = STATE_COLOR[stName] || "#0a0a0a";
+      const col = stateColorForTheme(stName);
       const hplDot = document.getElementById("hplLegendDot");
       hplDot.style.background = col + "44";
       hplDot.style.borderColor = col;
       const radPx = Math.max(8, Math.min(180, safeHpl * scale));
-      ctx.fillStyle = col + "22"; ctx.strokeStyle = col; ctx.lineWidth = 1.5;
+      ctx.fillStyle = col + "22"; ctx.strokeStyle = col; ctx.lineWidth = 1.6;
       ctx.beginPath(); ctx.arc(px, py, radPx, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = "#0a0a0a";
+      ctx.fillStyle = fusedColor;
       ctx.beginPath(); ctx.arc(px, py, 6, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = "#fff";
+      ctx.fillStyle = puckCore;
       ctx.beginPath(); ctx.arc(px, py, 2.2, 0, Math.PI * 2); ctx.fill();
 
-      // Telemetry HUD
       const s = sim.lastSol;
       const safeScore = Number.isFinite(s.score) ? Math.max(0, Math.min(1, s.score)) : 0;
       const modeName = MODES[s.nm] || "Initializing";
@@ -512,7 +1476,7 @@
       document.getElementById("scoreVal").textContent = safeScore.toFixed(2);
       const fill = document.getElementById("scoreFill");
       fill.style.width = Math.round(safeScore * 100) + "%";
-      fill.style.background = safeScore > 0.6 ? "#ef4444" : safeScore > 0.35 ? "#f59e0b" : "#10b981";
+      fill.style.background = safeScore > 0.6 ? "#dc2626" : safeScore > 0.35 ? "#d97706" : stateColorForTheme("Nominal");
       const overrides = [];
       if (manualTeleport) overrides.push("MAN:SPOOF");
       if (manualRamp) overrides.push("MAN:RAMP");
@@ -556,10 +1520,18 @@
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {});
       wasm = instance.exports;
-      document.getElementById("wasmStatus").textContent = `WASM live · ${(bytes.byteLength / 1024).toFixed(1)} KiB raw`;
+      document.getElementById("wasmStatus").textContent = `WASM · ${(bytes.byteLength / 1024).toFixed(1)} KiB`;
       resetSim();
     }
 
+    document.getElementById("themeBtn").onclick = () => {
+      if (isDark()) {
+        document.documentElement.removeAttribute("data-theme");
+      } else {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+      render();
+    };
     document.getElementById("scenarioSelect").onchange = () => {
       if (!wasm) return;
       clearManualFlags();
@@ -602,10 +1574,21 @@
       manualDrop = !manualDrop;
       e.target.className = manualDrop ? "jam-active" : "";
     };
+    for (const btn of document.querySelectorAll(".copy-btn")) {
+      btn.onclick = async () => {
+        const el = document.getElementById(btn.dataset.copy);
+        if (!el || !navigator.clipboard) return;
+        await navigator.clipboard.writeText(el.textContent);
+        const orig = btn.textContent;
+        btn.textContent = "Copied";
+        setTimeout(() => { btn.textContent = orig; }, 1400);
+      };
+    }
 
     boot().catch(err => {
-      document.getElementById("wasmDot").style.background = "#ef4444";
-      document.getElementById("wasmStatus").textContent = "WASM load failed: " + err.message;
+      document.getElementById("wasmDot").style.background = "#dc2626";
+      document.getElementById("wasmStatus").textContent = "WASM error";
+      document.getElementById("faultsBox").textContent = "WASM load failed: " + err.message;
     });
   </script>
 </body>

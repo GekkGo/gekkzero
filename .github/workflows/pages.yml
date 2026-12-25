@@ -1,16 +1,9 @@
-name: Deploy Demo to GitHub Pages
+name: Deploy Demo Mirror to GitHub Pages
 
+# Primary demo is hosted at https://zero.gekkgo.com (Cloudflare Workers Static Assets).
+# Keep manual trigger only so pushes to main stay green if GitHub Pages is disabled.
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - "demo/**"
-      - "crates/gekkzero-core/**"
-      - "crates/gekkzero-anti-spoof/**"
-      - "crates/gekkzero-fusion/**"
-      - "crates/gekkzero-wasm/**"
-      - ".github/workflows/pages.yml"
 
 permissions:
   contents: read

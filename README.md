@@ -8,12 +8,13 @@
 
 *A physics-locked, spoof-resistant, tunnel-continuous 6-DoF positioning kernel in Rust that keeps gripping the true road when GPS dies, drifts underground, or lies.*
 
+[![Live Demo: zero.gekkgo.com](https://img.shields.io/badge/demo-zero.gekkgo.com-267858.svg)](https://zero.gekkgo.com)
 [![License: Apache-2.0 OR MIT](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-111111.svg)](#licensing--odbl-hygiene)
 [![Rust: Edition 2024](https://img.shields.io/badge/rust-no__std%20core%20%7C%200--alloc-000000.svg)](#workspace-crates)
 [![WASM: ~31.8 KiB gz](https://img.shields.io/badge/wasm32-~31.8%20KiB%20gzipped-10b981.svg)](#live-browser-wasm-demo)
 [![CI Status](https://github.com/GekkGo/gekkzero/actions/workflows/ci.yml/badge.svg)](https://github.com/GekkGo/gekkzero/actions)
 
-[**In Simple Language**](#why-gekkzero-explained-simply) · [**Architecture & UML**](#architecture--uml-25-diagrams) · [**Physics & Math**](#the-physics--mathematics) · [**Anti-Spoofing**](#multi-layer-gnss-anti-spoofing) · [**Benchmarks**](#verified-benchmark-scorecard) · [**Contribute**](#contributing--pull-requests)
+[**Live Demo ↗**](https://zero.gekkgo.com) · [**In Simple Language**](#why-gekkzero-explained-simply) · [**Architecture & UML**](#architecture--uml-25-diagrams) · [**Physics & Math**](#the-physics--mathematics) · [**Anti-Spoofing**](#multi-layer-gnss-anti-spoofing) · [**Benchmarks**](#verified-benchmark-scorecard) · [**Contribute**](#contributing--pull-requests)
 
 </div>
 
@@ -52,7 +53,9 @@ It has **zero UI**. It sits **underneath** Apple Maps, Google Maps, MapLibre, Va
 
 ## Live Browser WASM Demo
 
-Run the actual `#![no_std]` Rust 24-DoF FEJ-ESKF + Layers 0–6 anti-spoofing kernel directly in your browser (**116,558 B raw / 32,550 B gzipped**, zero bundler, zero heap allocator):
+**Try it live (no install):** **[https://zero.gekkgo.com](https://zero.gekkgo.com)** — hosted on Cloudflare Workers Static Assets (`116,558 B` raw / `32,550 B` gzipped, zero bundler, zero heap allocator).
+
+Or run the exact same `#![no_std]` Rust 24-DoF FEJ-ESKF + Layers 0–6 anti-spoofing kernel locally:
 
 ```bash
 chmod +x demo/build.sh && ./demo/build.sh
