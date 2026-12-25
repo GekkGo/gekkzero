@@ -87,6 +87,15 @@ pub struct NhcUpdateResult {
     pub accepted: bool,
 }
 
+/// Horizontal speed (m/s) and acceleration (m/s²) with their 1σ along the worst direction.
+#[derive(Clone, Copy, Debug)]
+pub struct HorizontalMotion {
+    pub speed: f64,
+    pub speed_std: f64,
+    pub accel: f64,
+    pub accel_std: f64,
+}
+
 /// White acceleration (m²/s³) a road vehicle may undergo unobserved: 3 m/s after 1 s, 9.5 m/s after
 /// 10 s (1σ). Vertically it is far smaller.
 const COAST_ACCEL_PSD: [f64; 3] = [9.0, 9.0, 0.5];
@@ -245,6 +254,12 @@ impl FejEskf {
         self.symmetrize_cov();
     }
 
+    /// Admit that the horizontal velocity may be off by another `std_mps`.
+    pub fn widen_horizontal_velocity(&mut self, std_mps: f64) {
+        self.cov[IDX_V][IDX_V] += std_mps * std_mps;
+        self.cov[IDX_V + 1][IDX_V + 1] += std_mps * std_mps;
+    }
+
     /// Where the vehicle is `age_s` after the filter's epoch, and how certain that is.
     pub fn predict_position(&self, age_s: f64) -> (Vec3, Mat3) {
         let mut cov = self.pos_cov_enu();
@@ -258,6 +273,46 @@ impl FejEskf {
             row[i] += COAST_ACCEL_PSD[i] * age_s * age_s * age_s / 3.0;
         }
         (self.p + self.v.scale(age_s), cov)
+    }
+
+    /// How the vehicle moves horizontally while the accelerometer reads `accel_m`.
+    pub fn horizontal_motion(&self, accel_m: Vec3) -> HorizontalMotion {
+        let r_np = self.q_np.to_mat3();
+        let f = accel_m - self.b_a - self.tco_ba;
+        let a = r_np.mul_vec(f);
+        // ∂a/∂δθ = -R [f]_×, ∂a/∂δb_a = -R
+        let da_dtheta = r_np.mul_mat(f.skew()).scale(-1.0);
+        let mut h = [[0.0; ERR_DIM]; 3];
+        for (i, row) in h.iter_mut().enumerate().take(2) {
+            row[IDX_THETA..IDX_THETA + 3].copy_from_slice(&da_dtheta.0[i]);
+            for c in 0..3 {
+                row[IDX_BA + c] = -r_np.0[i][c];
+            }
+        }
+        HorizontalMotion {
+            speed: libm::hypot(self.v.x, self.v.y),
+            speed_std: max_horizontal_std(&self.vel_cov_enu()),
+            accel: libm::hypot(a.x, a.y),
+            accel_std: max_horizontal_std(&self.projected_cov(&h)),
+        }
+    }
+
+    /// `H P Hᵀ`
+    fn projected_cov(&self, h: &[[f64; ERR_DIM]; 3]) -> Mat3 {
+        let mut out = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..=i {
+                let mut sum = 0.0;
+                for (k, hk) in h[i].iter().enumerate().filter(|(_, hk)| **hk != 0.0) {
+                    for (l, hl) in h[j].iter().enumerate() {
+                        sum += hk * self.cov[k][l] * hl;
+                    }
+                }
+                out[i][j] = sum;
+                out[j][i] = sum;
+            }
+        }
+        Mat3(out)
     }
 
     /// Re-anchor position cleanly on a verified continuity break (e.g., tunnel exit >200 m drift).
@@ -848,11 +903,23 @@ impl FejEskf {
     }
 
     pub fn pos_cov_enu(&self) -> Mat3 {
+        self.cov_block(IDX_P)
+    }
+
+    pub fn vel_cov_enu(&self) -> Mat3 {
+        self.cov_block(IDX_V)
+    }
+
+    /// Largest 1σ of a gyro bias component.
+    pub fn gyro_bias_std(&self) -> f64 {
+        let var = (0..3).fold(0.0_f64, |m, i| m.max(self.cov[IDX_BG + i][IDX_BG + i]));
+        libm::sqrt(var)
+    }
+
+    fn cov_block(&self, idx: usize) -> Mat3 {
         let mut m = [[0.0; 3]; 3];
-        for i in 0..3 {
-            for j in 0..3 {
-                m[i][j] = self.cov[IDX_P + i][IDX_P + j];
-            }
+        for (i, row) in m.iter_mut().enumerate() {
+            row.copy_from_slice(&self.cov[idx + i][idx..idx + 3]);
         }
         Mat3(m)
     }
@@ -887,7 +954,7 @@ impl FejEskf {
     }
 }
 
-/// 1σ of a position along the worst horizontal direction, `sqrt(λ_max(P_2D))`.
+/// 1σ along the worst horizontal direction, `sqrt(λ_max(P_2D))`.
 pub fn max_horizontal_std(cov_enu: &Mat3) -> f64 {
     let [[a, b, _], [_, d, _], _] = cov_enu.0;
     let mean = 0.5 * (a + d);

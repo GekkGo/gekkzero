@@ -1,0 +1,111 @@
+//! Standstill detection.
+//!
+//! A phone in a car that rolls evenly feels the same as in one that stands, and a gentle pull-away
+//! (1 m/s²) changes the length of the specific force by only 0.05 m/s². So a rest needs a velocity
+//! estimate that agrees with it, and ends as soon as the car has gained speed relative to it.
+
+use gekkzero_core::eskf::HorizontalMotion;
+use gekkzero_core::math::Vec3;
+
+/// Speed gained since the car stopped (m/s) that holds back zero-velocity updates ...
+const PAUSE_GAIN: f64 = 0.05;
+/// ... and that ends the rest.
+const LEAVE_GAIN: f64 = 0.15;
+/// The gain fades and the reference follows slowly, because passengers and settling suspension
+/// tilt the car.
+const GAIN_FADE_S: f64 = 5.0;
+const REFERENCE_FOLLOW_S: f64 = 10.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct RestDetector {
+    since_ns: Option<u64>,
+    steady_s: f64,
+    /// Mean specific force (phone frame) of the steady period.
+    reference: Vec3,
+    gain: Vec3,
+}
+
+impl Default for RestDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RestDetector {
+    pub const fn new() -> Self {
+        Self {
+            since_ns: None,
+            steady_s: 0.0,
+            reference: Vec3::ZERO,
+            gain: Vec3::ZERO,
+        }
+    }
+
+    /// Feed one IMU sample: whether vibration and rotation are low enough for a standing car,
+    /// the raw specific force, and the filter's opinion on the motion.
+    pub fn update(
+        &mut self,
+        mono_ns: u64,
+        dt_s: f64,
+        quiet: bool,
+        accel: Vec3,
+        motion: &HorizontalMotion,
+    ) {
+        if !quiet || dt_s <= 0.0 {
+            *self = Self::new();
+            return;
+        }
+        self.steady_s += dt_s;
+        let deviation = accel - self.reference;
+        self.reference =
+            self.reference + deviation.scale(dt_s / self.steady_s.min(REFERENCE_FOLLOW_S));
+        let deviation = accel - self.reference;
+        self.gain = self.gain.scale(1.0 - (dt_s / GAIN_FADE_S).min(1.0)) + deviation.scale(dt_s);
+        if self.gain.norm() > LEAVE_GAIN {
+            *self = Self::new();
+            return;
+        }
+        if self.since_ns.is_none() && self.steady_s >= required_s(motion) {
+            self.since_ns = Some(mono_ns);
+        }
+    }
+
+    pub fn is_resting(&self) -> bool {
+        self.since_ns.is_some()
+    }
+
+    /// Resting, and not about to pull away.
+    pub fn is_still(&self) -> bool {
+        self.is_resting() && self.gain.norm() < PAUSE_GAIN
+    }
+
+    /// Seconds from the start of the rest until `mono_ns`; `None` while moving, or if the rest
+    /// began after `mono_ns`.
+    pub fn duration_s(&self, mono_ns: u64) -> Option<f64> {
+        let since = self.since_ns?;
+        (mono_ns >= since).then(|| (mono_ns - since) as f64 * 1e-9)
+    }
+}
+
+/// How long the car must have been steady to call it a rest, given what the filter believes.
+fn required_s(m: &HorizontalMotion) -> f64 {
+    // A constant acceleration is as steady as a rest.
+    if m.accel > (2.0 * m.accel_std).max(0.1) {
+        return f64::INFINITY;
+    }
+    // No car keeps its speed for long while creeping. The faster it may be, the less that helps.
+    let (max_speed, required) = if m.speed_std <= 0.5 {
+        (0.4, 0.7)
+    } else if m.speed_std <= 1.5 {
+        ((2.0 * m.speed_std).min(1.5), 3.0)
+    } else if m.speed_std <= 5.0 {
+        (3.0, 8.0)
+    } else {
+        return f64::INFINITY;
+    };
+    if m.speed <= max_speed {
+        required
+    } else {
+        f64::INFINITY
+    }
+}

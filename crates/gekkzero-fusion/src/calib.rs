@@ -1,8 +1,8 @@
-//! Die-temperature bias spline `b(T_imu)`, multi-cue ZUPT/ZARU detector,
+//! Die-temperature bias spline `b(T_imu)`, quietness cues for standstill detection,
 //! and smartphone mount-mode classifier (zero heap allocation).
 
 use gekkzero_core::math::{Vec3, clamp};
-use gekkzero_core::types::{ImuSample, MountMode};
+use gekkzero_core::types::MountMode;
 
 pub const TEMP_BINS: usize = 8; // 0°C .. 70°C (10°C spacing — covers Dubai 18°C AC to 65°C windshield!)
 
@@ -100,7 +100,15 @@ impl ThermalBiasSpline {
     }
 }
 
-/// Sliding-window multi-cue standstill & mount-mode detector (rejects AC/engine idle hum).
+/// What to subtract from raw IMU samples, and how sure that is.
+#[derive(Clone, Copy, Debug)]
+pub struct ImuBias {
+    pub accel: Vec3,
+    pub gyro: Vec3,
+    pub gyro_std: f64,
+}
+
+/// Multi-cue quietness & mount-mode detector (rejects AC/engine idle hum).
 #[derive(Clone, Copy, Debug)]
 pub struct MotionCueDetector {
     lp_accel: Vec3,
@@ -109,7 +117,7 @@ pub struct MotionCueDetector {
     lp_accel_norm_var: f64,
     hp_accel_energy: f64,
     gyro_norm_ema: f64,
-    stationary_dur_s: f64,
+    quiet: bool,
     pub mount_mode: MountMode,
     initialized: bool,
 }
@@ -129,29 +137,21 @@ impl MotionCueDetector {
             lp_accel_norm_var: 0.0,
             hp_accel_energy: 0.0,
             gyro_norm_ema: 0.0,
-            stationary_dur_s: 0.0,
+            quiet: false,
             mount_mode: MountMode::RigidMount,
             initialized: false,
         }
     }
 
-    /// Feed IMU sample (using bias-compensated gyro & local gravity `g_local`).
-    /// Returns `(is_stationary_zupt, roughness_var)`.
-    pub fn update(
-        &mut self,
-        s: &ImuSample,
-        gyro_corr: Vec3,
-        g_local: f64,
-        dt_s: f64,
-    ) -> (bool, f64) {
-        let a = Vec3::from_array(s.accel_mps2);
-        let g = gyro_corr;
+    /// Feed raw accelerometer and gyro samples and the local gravity `g_local`. Returns the
+    /// roughness (variance, m²/s⁴).
+    pub fn update(&mut self, a: Vec3, g: Vec3, bias: &ImuBias, g_local: f64, dt_s: f64) -> f64 {
         if !self.initialized {
             self.lp_accel = a;
             self.lp_gyro = g;
-            self.lp_accel_norm_mean = a.norm();
+            self.lp_accel_norm_mean = (a - bias.accel).norm();
             self.initialized = true;
-            return (false, 0.0);
+            return 0.0;
         }
         let alpha_lp = clamp(dt_s / 0.25, 0.01, 0.5); // ~0.6–3 Hz low-pass
         let alpha_fast = clamp(dt_s / 0.10, 0.01, 0.5); // rate-independent EMA!
@@ -159,7 +159,7 @@ impl MotionCueDetector {
         self.lp_accel = prev_lp_a * (1.0 - alpha_lp) + a * alpha_lp;
         self.lp_gyro = self.lp_gyro * (1.0 - alpha_lp) + g * alpha_lp;
 
-        let lp_norm = self.lp_accel.norm();
+        let lp_norm = (self.lp_accel - bias.accel).norm();
         let diff_lp = lp_norm - self.lp_accel_norm_mean;
         self.lp_accel_norm_mean += alpha_lp * diff_lp;
         self.lp_accel_norm_var =
@@ -169,17 +169,14 @@ impl MotionCueDetector {
         let hp_a = a - self.lp_accel;
         self.hp_accel_energy =
             (1.0 - alpha_fast) * self.hp_accel_energy + alpha_fast * hp_a.norm_sq();
-        let g_norm = g.norm();
+        let g_norm = (g - bias.gyro).norm();
         self.gyro_norm_ema = (1.0 - alpha_fast) * self.gyro_norm_ema + alpha_fast * g_norm;
 
-        // Multi-cue ZUPT: band-limited accel variance, norm close to gravity, & bias-corr gyro ≈ 0
+        // Band-limited accel variance, norm close to gravity, & bias-corr gyro ≈ 0
         let grav_ok = (lp_norm - g_local).abs() < 0.35;
-        let cue_ok = grav_ok && self.lp_accel_norm_var < 0.012 && self.lp_gyro.norm() < 0.015;
-        if cue_ok {
-            self.stationary_dur_s += dt_s;
-        } else {
-            self.stationary_dur_s = 0.0;
-        }
+        self.quiet = grav_ok
+            && self.lp_accel_norm_var < 0.012
+            && (self.lp_gyro - bias.gyro).norm() < 0.015 + 3.0 * bias.gyro_std;
 
         // Simple mount-mode classifier (protects NHC during handheld pickup!)
         self.mount_mode = if g_norm > 0.65 || self.gyro_norm_ema > 0.55 {
@@ -190,10 +187,19 @@ impl MotionCueDetector {
             MountMode::RigidMount
         };
 
-        (self.stationary_dur_s >= 0.7, self.hp_accel_energy)
+        self.hp_accel_energy
     }
 
-    pub fn is_stationary(&self) -> bool {
-        self.stationary_dur_s >= 0.7
+    /// Whether the phone could be in a standing car. A smoothly rolling car is as quiet.
+    pub fn is_quiet(&self) -> bool {
+        self.quiet
+    }
+
+    pub fn smooth_accel(&self) -> Vec3 {
+        self.lp_accel
+    }
+
+    pub fn smooth_gyro(&self) -> Vec3 {
+        self.lp_gyro
     }
 }

@@ -9,6 +9,7 @@ pub mod calib;
 pub mod engine;
 pub mod history;
 pub mod reorder;
+pub mod rest;
 
 pub use engine::{EngineConfig, GekkZeroEngine};
 pub use reorder::ReorderQueue;

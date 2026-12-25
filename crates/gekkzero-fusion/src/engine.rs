@@ -17,9 +17,10 @@ use gekkzero_core::types::{
 };
 
 use crate::baro::BaroTracker;
-use crate::calib::{MotionCueDetector, ThermalBiasSpline};
+use crate::calib::{ImuBias, MotionCueDetector, ThermalBiasSpline};
 use crate::history::MotionHistory;
 use crate::reorder::ReorderQueue;
+use crate::rest::RestDetector;
 
 /// Events stamped further than this ahead of `now` come from a wrong clock.
 const MAX_FUTURE_SKEW_NS: u64 = 1_000_000_000;
@@ -27,6 +28,11 @@ const MAX_FUTURE_SKEW_NS: u64 = 1_000_000_000;
 const MAX_IMU_GAP_NS: u64 = 500_000_000;
 /// Older fixes are leftovers, such as Android's last known location.
 const MAX_FIX_AGE_NS: u64 = 10_000_000_000;
+/// Many receivers smooth the velocity, so it takes a while to settle after a stop.
+const MIN_REST_FOR_CONFLICT_S: f64 = 3.0;
+/// Until then a GNSS speed (m/s) above the limit refutes a rest. Later the car has proven to stand.
+const REST_REFUTABLE_S: f64 = 5.0;
+const REST_REFUTING_SPEED: f64 = 0.8;
 /// The local tangent plane follows the vehicle once it is this far from the plane's origin.
 const RECENTRE_M: f64 = 1_000.0;
 /// Assumed when a host reports an accuracy as unavailable.
@@ -75,6 +81,7 @@ pub struct GekkZeroEngine {
     pub baro: BaroTracker,
     pub thermal_spline: ThermalBiasSpline,
     pub motion_cue: MotionCueDetector,
+    pub rest: RestDetector,
     origin: Option<EnuOrigin>,
     /// Epoch of the filter state: the last IMU sample, or the end of a bridged gap.
     state_ns: u64,
@@ -86,7 +93,7 @@ pub struct GekkZeroEngine {
     last_accel: Vec3,
     last_baro_rel_h: Option<(u64, f64)>, // (mono_ns, rel_h)
     last_gnss_alt_for_baro: Option<(u64, f64, f64)>, // (mono_ns, gnss_alt, baro_rel_h_at_gnss)
-    last_nhc_ns: u64,
+    last_constraint_ns: u64,
     pending_raw_ev: Option<(u64, DetectorEvidence)>,
     pending_continuity_break: bool,
     recovery_prev_pair: Option<(u64, Vec3, Vec3)>, // (mono_ns, meas_enu, eskf_p_post_vel)
@@ -113,6 +120,7 @@ impl GekkZeroEngine {
             baro: BaroTracker::new(cfg.eskf.lat_deg),
             thermal_spline: ThermalBiasSpline::new(),
             motion_cue: MotionCueDetector::new(),
+            rest: RestDetector::new(),
             origin: None,
             state_ns: 0,
             last_advance_ns: 0,
@@ -122,7 +130,7 @@ impl GekkZeroEngine {
             last_accel: Vec3::new(0.0, 0.0, 9.7897),
             last_baro_rel_h: None,
             last_gnss_alt_for_baro: None,
-            last_nhc_ns: 0,
+            last_constraint_ns: 0,
             pending_raw_ev: None,
             pending_continuity_break: false,
             recovery_prev_pair: None,
@@ -309,19 +317,15 @@ impl GekkZeroEngine {
         self.eskf.tco_ba = new_tco_ba;
         self.eskf.tco_bg = new_tco_bg;
 
-        let est_speed_mps = if self.eskf.initialized {
-            self.eskf.v.norm()
-        } else {
-            0.0
-        };
-        let gyro_corr = gyro - self.eskf.b_g - self.eskf.tco_bg;
         let g_local = gekkzero_core::math::somigliana_gravity(self.eskf.cfg.lat_deg, self.eskf.p.z);
-        let (stationary_raw, rough_var) =
-            self.motion_cue
-                .update(s, gyro_corr, g_local, dt.clamp(0.001, 0.2));
-        // Highway-cruise ZUPT safety gate (RFC §4.4): smooth cruise at 72+ km/h has tiny accel/gyro
-        // variance! Never fire ZUPT/ZARU unless estimated speed is genuinely near standstill.
-        let stationary = stationary_raw && (!self.eskf.initialized || est_speed_mps < 2.5);
+        let bias = ImuBias {
+            accel: self.eskf.b_a + self.eskf.tco_ba,
+            gyro: self.eskf.b_g + self.eskf.tco_bg,
+            gyro_std: self.eskf.gyro_bias_std(),
+        };
+        let rough_var = self
+            .motion_cue
+            .update(accel, gyro, &bias, g_local, dt.clamp(0.001, 0.2));
         if self.motion_cue.mount_mode == MountMode::HandheldDetached {
             self.context_flags |= context_flags::HANDHELD_DETACHED;
         } else {
@@ -345,9 +349,13 @@ impl GekkZeroEngine {
             .advance(s.mono_ns, self.eskf.p - p, self.eskf.v - v);
         self.shadow.propagate(accel, gyro, dt);
 
-        if stationary && (self.context_flags & context_flags::TRANSIT_AMBIGUITY) == 0 {
+        self.update_rest(s.mono_ns, dt, accel);
+        // Decimate the constraints to 10 Hz (avoids 10× covariance over-tightening — Audit #11!).
+        let constrain = s.mono_ns.saturating_sub(self.last_constraint_ns) >= 100_000_000;
+        if constrain && self.rest.is_still() {
+            self.last_constraint_ns = s.mono_ns;
             self.eskf.update_zupt(0.04);
-            self.eskf.update_zaru(gyro, 0.0015);
+            self.eskf.update_zaru(self.motion_cue.smooth_gyro(), 0.0015);
             if self.fsm.state == IntegrityState::Nominal && s.die_temp_c.is_finite() {
                 // Store TOTAL bias (`b + tco`), never residual `b` alone (fixes Audit #2)!
                 self.thermal_spline.observe(
@@ -356,11 +364,8 @@ impl GekkZeroEngine {
                     self.eskf.b_g + self.eskf.tco_bg,
                 );
             }
-        } else if self.motion_cue.mount_mode != MountMode::HandheldDetached
-            && s.mono_ns.saturating_sub(self.last_nhc_ns) >= 100_000_000
-        {
-            // Decimate NHC to 10 Hz (avoids 10× covariance over-tightening — Audit #11!).
-            self.last_nhc_ns = s.mono_ns;
+        } else if constrain && self.motion_cue.mount_mode != MountMode::HandheldDetached {
+            self.last_constraint_ns = s.mono_ns;
             let scale_r = match self.motion_cue.mount_mode {
                 MountMode::RigidMount => 1.0,
                 MountMode::VibratingMount => 4.0,
@@ -381,6 +386,22 @@ impl GekkZeroEngine {
         }
     }
 
+    fn update_rest(&mut self, mono_ns: u64, dt: f64, accel: Vec3) {
+        if (self.context_flags & context_flags::TRANSIT_AMBIGUITY) != 0 {
+            // On a ferry or a car train the phone is at rest, but the position is not.
+            self.rest = RestDetector::new();
+            return;
+        }
+        let smooth_accel = self.motion_cue.smooth_accel();
+        self.rest.update(
+            mono_ns,
+            dt,
+            self.motion_cue.is_quiet(),
+            accel,
+            &self.eskf.horizontal_motion(smooth_accel),
+        );
+    }
+
     /// No IMU data until `mono_ns`: the vehicle moved on, so neither its position nor its
     /// uncertainty may stand still.
     fn bridge_gap(&mut self, mono_ns: u64) {
@@ -390,6 +411,7 @@ impl GekkZeroEngine {
                 .coast(mono_ns.saturating_sub(self.state_ns) as f64 * 1e-9);
             self.history.advance(mono_ns, self.eskf.p - p, Vec3::ZERO);
             self.shadow.active = false;
+            self.rest = RestDetector::new();
         }
         self.state_ns = mono_ns;
     }
@@ -570,6 +592,18 @@ impl GekkZeroEngine {
             [0.0, 0.0, vz_sig * vz_sig],
         ]);
 
+        let refutable = self
+            .rest
+            .duration_s(g.mono_ns)
+            .is_some_and(|s| (0.5..REST_REFUTABLE_S).contains(&s));
+        if refutable
+            && g.has_velocity
+            && libm::hypot(vel_enu.x, vel_enu.y) > REST_REFUTING_SPEED.max(2.0 * v_sig_g)
+        {
+            self.rest = RestDetector::new();
+            self.eskf.widen_horizontal_velocity(1.0);
+        }
+
         let mut ev = match self.pending_raw_ev.take() {
             Some((ts, prev)) if g.mono_ns.saturating_sub(ts) <= 500_000_000 => prev,
             _ => DetectorEvidence::default(),
@@ -698,7 +732,7 @@ impl GekkZeroEngine {
             None
         };
 
-        let is_stationary_safe = self.motion_cue.is_stationary() && self.eskf.v.norm() < 2.5;
+        let resting_s = self.rest.duration_s(g.mono_ns).unwrap_or(0.0);
         self.anti_spoof.eval_gnss_fix(
             g,
             fix_enu,
@@ -706,7 +740,7 @@ impl GekkZeroEngine {
             pos_nis,
             vel_nis,
             shadow_vel,
-            is_stationary_safe,
+            resting_s >= MIN_REST_FOR_CONFLICT_S && self.rest.is_still(),
             self.context_flags,
             baro_z_score,
             None,
@@ -851,7 +885,7 @@ impl GekkZeroEngine {
 
         sol.nav_mode = if !self.eskf.initialized {
             NavMode::Initializing
-        } else if self.motion_cue.is_stationary() && self.eskf.v.norm() < 2.5 {
+        } else if self.rest.is_resting() {
             NavMode::StationaryZupt
         } else {
             match self.fsm.state {
@@ -1482,6 +1516,141 @@ mod tests {
                 }
                 assert!(sol.context_flags & context_flags::TRANSIT_AMBIGUITY != 0);
             }
+        }
+    }
+
+    /// A level road east with the speed profile `accel_at(t)` from rest or `v0`; fixes at 1 Hz.
+    struct Trip {
+        eng: GekkZeroEngine,
+        k: u64,
+        east: f64,
+        speed: f64,
+        /// What the receiver claims on top of the truth.
+        spoofed_speed: f64,
+        gnss: bool,
+    }
+
+    impl Trip {
+        fn new(speed: f64) -> Self {
+            Self {
+                eng: GekkZeroEngine::new(EngineConfig::default()),
+                k: 0,
+                east: 0.0,
+                speed,
+                spoofed_speed: 0.0,
+                gnss: true,
+            }
+        }
+
+        /// Drive `seconds` at a constant acceleration; `check` sees every solution.
+        fn drive(&mut self, seconds: f64, accel: f64, mut check: impl FnMut(&PositionSolution)) {
+            for _ in 0..libm::round(seconds * 100.0) as u64 {
+                self.east += self.speed * 0.01 + 0.5 * accel * 0.0001;
+                self.speed += accel * 0.01;
+                let t = T0 + self.k * TICK;
+                let mut imu = level_imu(t);
+                // Idling engine
+                let hum = 0.05 * libm::sin(self.k as f64 * 2.4);
+                imu.accel_mps2 = [accel + hum, hum, 9.7897 + hum];
+                self.eng.push_event(SensorEvent::Imu(imu));
+                if self.gnss && self.k % 100 == 0 {
+                    let mut fix = east_fix(t, self.east);
+                    fix.vel_enu_mps[0] = (self.speed + self.spoofed_speed) as f32;
+                    self.eng.push_event(SensorEvent::Gnss(fix));
+                }
+                self.k += 1;
+                check(&self.eng.step(t));
+            }
+        }
+
+        fn speed_error(&self, sol: &PositionSolution) -> f64 {
+            f64::from(sol.vel_enu_mps[0]) - self.speed
+        }
+    }
+
+    fn assert_nominal(sol: &PositionSolution) {
+        assert_eq!(sol.integrity, IntegrityState::Nominal, "{sol:?}");
+    }
+
+    #[test]
+    fn stops_and_smooth_pull_aways_are_not_an_attack() {
+        for pull_away in [0.3, 0.6, 1.2, 2.5] {
+            let mut trip = Trip::new(15.0);
+            trip.drive(20.0, 0.0, |_| {});
+            for _ in 0..3 {
+                trip.drive(trip.speed / 2.0, -2.0, assert_nominal);
+                trip.speed = 0.0;
+                trip.drive(2.0, 0.0, assert_nominal);
+                trip.drive(8.0, 0.0, |sol| {
+                    assert_nominal(sol);
+                    assert_eq!(sol.nav_mode, NavMode::StationaryZupt);
+                    assert!(sol.vel_enu_mps[0].abs() < 0.1, "{sol:?}");
+                });
+                for _ in 0..(15.0 / pull_away) as u64 {
+                    trip.drive(1.0, pull_away, assert_nominal);
+                    let error = trip.speed_error(trip.eng.last_solution());
+                    assert!(error.abs() < 0.4, "{pull_away}: {error}");
+                }
+                trip.drive(10.0, 0.0, assert_nominal);
+            }
+        }
+    }
+
+    #[test]
+    fn an_evenly_creeping_car_is_not_at_rest() {
+        let mut trip = Trip::new(1.5);
+        trip.drive(1.0, 0.0, |_| {});
+        trip.drive(60.0, 0.0, |sol| {
+            assert_nominal(sol);
+            assert_ne!(sol.nav_mode, NavMode::StationaryZupt);
+        });
+    }
+
+    #[test]
+    fn a_parked_car_that_is_said_to_drive_raises_the_alarm() {
+        let mut trip = Trip::new(0.0);
+        trip.drive(20.0, 0.0, |_| {});
+        assert_eq!(trip.eng.last_solution().nav_mode, NavMode::StationaryZupt);
+        trip.spoofed_speed = 3.0;
+        trip.drive(10.0, 0.0, |_| {});
+        let sol = trip.eng.last_solution();
+        assert_eq!(sol.integrity, IntegrityState::ConfirmedSpoof);
+        assert!(sol.vel_enu_mps[0].abs() < 0.1, "{sol:?}");
+    }
+
+    /// Without a velocity in the first fix the car may do 70 km/h although all is quiet.
+    #[test]
+    fn a_first_fix_without_velocity_does_not_mean_rest() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        for k in 0..3_000u64 {
+            let t = T0 + k * TICK;
+            eng.push_event(SensorEvent::Imu(level_imu(t)));
+            if k % 100 == 0 {
+                let mut fix = east_fix(t, k as f64 * 0.2);
+                fix.has_velocity = k > 0;
+                eng.push_event(SensorEvent::Gnss(fix));
+            }
+            let sol = eng.step(t);
+            if k > 10 {
+                assert_nominal(&sol);
+            }
+            assert!(k < 1_000 || (east_m(&sol) - k as f64 * 0.2).abs() < 2.0);
+        }
+    }
+
+    /// A traffic jam in a tunnel: each stop resets the speed error.
+    #[test]
+    fn stops_are_found_without_gnss() {
+        let mut trip = Trip::new(15.0);
+        trip.drive(30.0, 0.0, |_| {});
+        trip.gnss = false;
+        for _ in 0..8 {
+            trip.drive(trip.speed / 1.5, -1.5, |_| {});
+            trip.speed = 0.0;
+            trip.drive(10.0, 0.0, |_| {});
+            assert_eq!(trip.eng.last_solution().nav_mode, NavMode::StationaryZupt);
+            trip.drive(8.0, 1.0, |_| {});
+            assert!(trip.speed_error(trip.eng.last_solution()).abs() < 0.5);
         }
     }
 }
