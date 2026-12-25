@@ -839,7 +839,7 @@
               <span><i style="background:#a1a1aa"></i>Ground Truth</span>
               <span><i style="background:#dc2626"></i>Raw GNSS</span>
               <span><i style="background:var(--ink)"></i>GekkZero Fused</span>
-              <span><i id="hplLegendDot" style="background:rgba(38,120,88,0.35);border:1px solid #267858"></i>HPL Ring</span>
+              <span><i id="hplLegendDot" style="background:rgba(38,120,88,0.35);border:1px solid #267858"></i>HPL Ring<span id="hplHint" style="visibility:hidden"> (enlarged)</span></span>
             </div>
             <div class="hud-banner">
               <span id="hudLeft">t = 0s · Dubai (25.20°N, 55.27°E)</span>
@@ -1184,6 +1184,8 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     const G_DXB = 9.7897;
     const BARO_H_SCALE_M = 9534.33; // virtual-temp scale height @ 45°C, 60% RH, g = 9.7897 m/s²
 
+    const FAR_M = 1000;
+
     let wasm = null;
     let sim = null;
     let playing = true;
@@ -1407,16 +1409,73 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       return Number.isFinite(val) ? val.toFixed(digits) + suffix : "—";
     }
 
+    // Text first: its height decides how much of the map is free.
     function render() {
       if (!sim) return;
+      showStatus();
+      drawMap();
+    }
+
+    function showStatus() {
+      const n = sim.displayT + 1;
+      const s = sim.sols[sim.displayT];
+      const stName = STATES[s.st] || "Uninit";
+      const col = stateColorForTheme(stName);
+      const safeScore = Number.isFinite(s.score) ? Math.max(0, Math.min(1, s.score)) : 0;
+      const modeName = MODES[s.nm] || "Initializing";
+      document.getElementById("stateVal").textContent = stName;
+      document.getElementById("stateVal").style.color = col;
+      document.getElementById("stateBox").style.borderColor = col + "66";
+      document.getElementById("navVal").textContent = modeName;
+      document.getElementById("errVal").textContent = fmtNum(s.err, 1, " m");
+      document.getElementById("hplVal").textContent = fmtNum(s.hpl, 1, s.hplOverbound ? " m" : " m*");
+      document.getElementById("brgVal").textContent = fmtNum(s.brg, 0, "°");
+      document.getElementById("altVal").textContent = fmtNum(s.altMsl, 1, " m");
+      document.getElementById("scoreVal").textContent = safeScore.toFixed(2);
+      const fill = document.getElementById("scoreFill");
+      fill.style.width = Math.round(safeScore * 100) + "%";
+      fill.style.background = safeScore > 0.6 ? "#dc2626" : safeScore > 0.35 ? "#d97706" : stateColorForTheme("Nominal");
+      const overrides = [];
+      const now = injectionAt(sim.displayT), next = injectionAt(n);
+      if (next.teleport) overrides.push("MAN:SPOOF");
+      if (next.ramp) overrides.push("MAN:RAMP");
+      if (next.drop) overrides.push("MAN:DROP");
+      const pending = Object.keys(INJECT_BUTTONS).some((k) => now[k] !== next[k]);
+      if (pending && !overrides.length) overrides.push("MAN:OFF");
+      const overrideSuffix = overrides.length ? ` · ${overrides.join("+")}${pending ? ` from t = ${n}s` : ""}` : "";
+      document.getElementById("hudLeft").textContent = `t = ${sim.displayT}s · ${sim.kind} · Raw ${sim.raw[sim.displayT] ? "ON" : "BLACKOUT"}${overrideSuffix}`;
+      document.getElementById("hudRight").textContent = `Loop tick avg (incl. JS): ${fmtNum(s.tickUs, 1, " µs")}`;
+      document.getElementById("scrub").value = String(sim.displayT);
+      document.getElementById("timeLbl").textContent = sim.displayT + "s";
+      syncControls();
+
+      const faultsBox = document.getElementById("faultsBox");
+      const chipNodes = [];
+      for (let b = 0; b < FAULTS.length; b++) {
+        if ((s.fl & (1n << BigInt(b))) !== 0n) {
+          const span = document.createElement("span");
+          span.className = "chip";
+          span.textContent = FAULTS[b];
+          chipNodes.push(span);
+        }
+      }
+      if (chipNodes.length) {
+        faultsBox.replaceChildren(...chipNodes);
+      } else {
+        faultsBox.textContent = "None — all observable layers clean.";
+      }
+    }
+
+    function drawMap() {
       const n = sim.displayT + 1;
       const gt = sim.gt.slice(0, n), raw = sim.raw.slice(0, n), est = sim.est.slice(0, n);
       const canvas = document.getElementById("mapCanvas");
       const dpr = window.devicePixelRatio || 1;
       const w = canvas.clientWidth, h = canvas.clientHeight;
       if (w <= 0 || h <= 0) return;
-      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-        canvas.width = w * dpr; canvas.height = h * dpr;
+      const bw = Math.round(w * dpr), bh = Math.round(h * dpr);
+      if (canvas.width !== bw || canvas.height !== bh) {
+        canvas.width = bw; canvas.height = bh;
       }
       const ctx = canvas.getContext("2d");
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1428,18 +1487,19 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const puckCore = isDark() ? "#111111" : "#ffffff";
 
       const lastE = est[n - 1];
-      const safeEx = Number.isFinite(lastE[0]) ? lastE[0] : 0;
-      const safeEy = Number.isFinite(lastE[1]) ? lastE[1] : 0;
-      const safeHpl = Number.isFinite(lastE[3]) ? Math.max(0, lastE[3]) : 0;
-      const lastHplPad = Math.min(220, safeHpl + 20);
-      const pts = gt.concat(est.map(e => [e[0], e[1]]));
+      const hasPos = Number.isFinite(lastE[0]) && Number.isFinite(lastE[1]);
+      const [safeEx, safeEy] = hasPos ? lastE : gt[n - 1];
+      const hpl = Number.isFinite(lastE[3]) ? lastE[3] : 0;
+      const lastHplPad = hpl + 20;
+      // Fixes close to the road count for the view; one teleported kilometres away does not.
+      const nearRaw = raw.filter((r, i) => r && Math.hypot(r[0] - gt[i][0], r[1] - gt[i][1]) < FAR_M);
+      const pts = gt.concat(est.map(e => [e[0], e[1]]), nearRaw);
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       for (const [px, py] of pts) {
         if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
         if (px < minX) minX = px; if (px > maxX) maxX = px;
         if (py < minY) minY = py; if (py > maxY) maxY = py;
       }
-      if (!Number.isFinite(minX)) { minX = -100; maxX = 100; minY = -100; maxY = 100; }
       minX = Math.min(minX, safeEx - lastHplPad);
       maxX = Math.max(maxX, safeEx + lastHplPad);
       minY = Math.min(minY, safeEy - lastHplPad);
@@ -1447,8 +1507,12 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const padM = 48;
       const spanX = Math.max(240, maxX - minX + padM * 2);
       const spanY = Math.max(180, maxY - minY + padM * 2);
-      const scale = Math.min(w / spanX, h / spanY);
-      const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5;
+      // Keep the track and the ring between the legend and the status line.
+      const legend = document.querySelector(".legend"), hud = document.querySelector(".hud-banner");
+      const top = legend.offsetTop + legend.offsetHeight, bottom = h - hud.offsetTop;
+      const scale = Math.min(w / spanX, (h - top - bottom) / spanY);
+      const cx = (minX + maxX) * 0.5;
+      const cy = (minY + maxY) * 0.5 + (top - bottom) / (2 * scale);
       const toPx = (x, y) => [w * 0.5 + (x - cx) * scale, h * 0.5 - (y - cy) * scale];
 
       ctx.strokeStyle = gridColor; ctx.lineWidth = 1;
@@ -1488,64 +1552,23 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       }
       ctx.stroke();
 
-      const [px, py] = toPx(safeEx, safeEy);
-      const stName = STATES[lastE[2]] || "Uninit";
-      const col = stateColorForTheme(stName);
+      const col = stateColorForTheme(STATES[lastE[2]] || "Uninit");
       const hplDot = document.getElementById("hplLegendDot");
       hplDot.style.background = col + "44";
       hplDot.style.borderColor = col;
-      const radPx = Math.max(8, Math.min(180, safeHpl * scale));
+      // Under 8 px the ring would vanish behind the position dot: draw it dashed at 8 px and say so.
+      const enlarged = hasPos && hpl * scale < 8;
+      $("hplHint").style.visibility = enlarged ? "visible" : "hidden";
+      if (!hasPos) return;
+      const [px, py] = toPx(safeEx, safeEy);
       ctx.fillStyle = col + "22"; ctx.strokeStyle = col; ctx.lineWidth = 1.6;
-      ctx.beginPath(); ctx.arc(px, py, radPx, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (enlarged) ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.arc(px, py, enlarged ? 8 : hpl * scale, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.setLineDash([]);
       ctx.fillStyle = fusedColor;
       ctx.beginPath(); ctx.arc(px, py, 6, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = puckCore;
       ctx.beginPath(); ctx.arc(px, py, 2.2, 0, Math.PI * 2); ctx.fill();
-
-      const s = sim.sols[sim.displayT];
-      const safeScore = Number.isFinite(s.score) ? Math.max(0, Math.min(1, s.score)) : 0;
-      const modeName = MODES[s.nm] || "Initializing";
-      document.getElementById("stateVal").textContent = stName;
-      document.getElementById("stateVal").style.color = col;
-      document.getElementById("stateBox").style.borderColor = col + "66";
-      document.getElementById("navVal").textContent = modeName;
-      document.getElementById("errVal").textContent = fmtNum(s.err, 1, " m");
-      document.getElementById("hplVal").textContent = fmtNum(s.hpl, 1, s.hplOverbound ? " m" : " m*");
-      document.getElementById("brgVal").textContent = fmtNum(s.brg, 0, "°");
-      document.getElementById("altVal").textContent = fmtNum(s.altMsl, 1, " m");
-      document.getElementById("scoreVal").textContent = safeScore.toFixed(2);
-      const fill = document.getElementById("scoreFill");
-      fill.style.width = Math.round(safeScore * 100) + "%";
-      fill.style.background = safeScore > 0.6 ? "#dc2626" : safeScore > 0.35 ? "#d97706" : stateColorForTheme("Nominal");
-      const overrides = [];
-      const now = injectionAt(sim.displayT), next = injectionAt(n);
-      if (next.teleport) overrides.push("MAN:SPOOF");
-      if (next.ramp) overrides.push("MAN:RAMP");
-      if (next.drop) overrides.push("MAN:DROP");
-      const pending = Object.keys(INJECT_BUTTONS).some((k) => now[k] !== next[k]);
-      if (pending && !overrides.length) overrides.push("MAN:OFF");
-      const overrideSuffix = overrides.length ? ` · ${overrides.join("+")}${pending ? ` from t = ${n}s` : ""}` : "";
-      document.getElementById("hudLeft").textContent = `t = ${sim.displayT}s · ${sim.kind} · Raw ${raw[n - 1] ? "ON" : "BLACKOUT"}${overrideSuffix}`;
-      document.getElementById("hudRight").textContent = `Loop tick avg (incl. JS): ${fmtNum(s.tickUs, 1, " µs")}`;
-      document.getElementById("scrub").value = String(sim.displayT);
-      document.getElementById("timeLbl").textContent = sim.displayT + "s";
-      syncControls();
-
-      const faultsBox = document.getElementById("faultsBox");
-      const chipNodes = [];
-      for (let b = 0; b < FAULTS.length; b++) {
-        if ((s.fl & (1n << BigInt(b))) !== 0n) {
-          const span = document.createElement("span");
-          span.className = "chip";
-          span.textContent = FAULTS[b];
-          chipNodes.push(span);
-        }
-      }
-      if (chipNodes.length) {
-        faultsBox.replaceChildren(...chipNodes);
-      } else {
-        faultsBox.textContent = "None — all observable layers clean.";
-      }
     }
 
     function loop(ts) {
@@ -1567,6 +1590,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       wasm = instance.exports;
       document.getElementById("wasmStatus").textContent = `WASM · ${(bytes.byteLength / 1024).toFixed(1)} KiB`;
       restart();
+      new ResizeObserver(() => requestAnimationFrame(render)).observe($("mapCanvas"));
     }
 
     document.getElementById("themeBtn").onclick = () => {
