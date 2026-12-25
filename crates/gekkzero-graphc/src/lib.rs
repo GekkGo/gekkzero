@@ -73,6 +73,12 @@ pub fn compile_single_tile(
     if edges.len() > u16::MAX as usize {
         return Err("Tile exceeds u16 edge limit — adaptive L15 split required".into());
     }
+    // The header stores whole decimetres, and vertices must be relative to what a reader adds back.
+    let base_z_dm = (base_z_m * 10.0).round();
+    if base_z_dm.abs() > f64::from(i32::MAX) {
+        return Err("Tile base height is out of range".into());
+    }
+    let base_z_m = base_z_dm * 0.1;
     let cell_id = lat_lon_to_s2_hilbert(origin_lat_deg, origin_lon_deg, 13)
         .ok_or_else(|| "Failed to compute S2 Hilbert cell_id".to_string())?;
 
@@ -302,7 +308,7 @@ pub fn compile_single_tile(
     let mut th = [0u8; TILE_HEADER_LEN];
     th[0..4].copy_from_slice(&((origin_lat_deg * 1e7).round() as i32).to_le_bytes());
     th[4..8].copy_from_slice(&((origin_lon_deg * 1e7).round() as i32).to_le_bytes());
-    th[8..12].copy_from_slice(&((base_z_m * 10.0).round() as i32).to_le_bytes());
+    th[8..12].copy_from_slice(&(base_z_dm as i32).to_le_bytes());
     th[12..14].copy_from_slice(&(nodes.len() as u16).to_le_bytes());
     th[14..16].copy_from_slice(&(edge_recs.len() as u16).to_le_bytes());
     th[16..20].copy_from_slice(&(adj_flat.len() as u32).to_le_bytes());

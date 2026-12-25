@@ -76,6 +76,19 @@ fn a_road_against_its_one_way_flag_is_refused() {
 }
 
 #[test]
+fn heights_survive_a_base_height_that_is_not_a_whole_decimetre() {
+    for i in 0..100 {
+        let base = -20.0 + 0.01 * f64::from(i);
+        let z = base + 1.0;
+        let (a, b) = ([0.0, 0.0, z], [100.0, 0.0, z]);
+        let tile = compile(base, a, b, &[a, b], 0).unwrap();
+        let stored = TileView::parse(&tile).unwrap().vertex_m(0).unwrap()[2];
+        // Vertices are stored in steps of 5 cm.
+        assert!((stored - z).abs() < 0.0251, "base {base}: {stored} for {z}");
+    }
+}
+
+#[test]
 fn compiled_tiles_validate() {
     let (_, tile, _) = build_dubai_demo_corridor();
     assert!(TileView::parse(&tile).unwrap().validate());
