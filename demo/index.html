@@ -520,6 +520,8 @@
     }
     :root[data-theme="dark"] .faults .chip { color: #fca5a5; }
     .note { font-size: 12px; color: var(--muted); line-height: 1.55; margin: 0; }
+    #scenarioNote { font-size: 14px; }
+    #stateNote { min-height: 3.1em; }
 
     /* Content cards & grids */
     .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
@@ -830,6 +832,7 @@
         <button id="injRamp">Toggle Frog-Boil</button>
         <button id="injDrop">Drop Signal</button>
       </div>
+      <p class="note" id="scenarioNote"></p>
 
       <div class="sandbox-grid">
         <div class="card">
@@ -864,9 +867,10 @@
               <div style="font-weight:600;font-size:14px" id="navVal">Initializing</div>
             </div>
           </div>
+          <p class="note" id="stateNote"></p>
 
           <div class="kpi-grid">
-            <div class="kpi"><div class="k">Error vs GT</div><div class="v" id="errVal">0.0 m</div></div>
+            <div class="kpi"><div class="k">Error vs GT</div><div class="v" id="errVal">— m</div></div>
             <div class="kpi"><div class="k">HPL (Protection)</div><div class="v" id="hplVal">— m</div></div>
             <div class="kpi"><div class="k">Bearing (True)</div><div class="v" id="brgVal">—°</div></div>
             <div class="kpi"><div class="k">Alt (EGM2008 MSL)</div><div class="v" id="altVal">— m</div></div>
@@ -882,7 +886,7 @@
 
           <div>
             <div class="state-label" style="margin-bottom:6px">Active Fault Flags (u64 bitmask)</div>
-            <div class="faults" id="faultsBox">None — all observable layers clean.</div>
+            <div class="faults" id="faultsBox">None raised.</div>
           </div>
 
           <p class="note">
@@ -1178,6 +1182,26 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       RecoveryAcquisition: "#0284c7"
     };
 
+    const STATE_TEXT = {
+      Uninit: "Waiting for a first usable fix.",
+      Nominal: "GNSS position and velocity are in use.",
+      DegradedMultipath: "GNSS is in use, but it looks like reflections, so the HPL is widened.",
+      JammedDenied: "No usable GNSS, because of jamming or because no signal arrives. The position comes from the IMU and barometer.",
+      SuspectSpoof: "GNSS contradicts the other checks and is not used for now.",
+      ConfirmedSpoof: "GNSS is rejected as spoofed. The position comes from the IMU and barometer.",
+      RecoveryAcquisition: "GNSS is back on probation: its velocity is used, its position not yet."
+    };
+    // `from` and `to` are the seconds at which the fault starts and ends; `text` is what the page
+    // tells the reader to expect, so it has to match what the engine does.
+    const SCENARIOS = {
+      tunnel: { dur: 110, from: 20, to: 80, text: "No GNSS signal reaches the car from 20 s to 80 s. Expect Nominal → JammedDenied → RecoveryAcquisition → Nominal." },
+      marina: { dur: 75, from: 15, to: 55, text: "Reflections scatter the fixes by 18 m per axis from 15 s to 55 s. Expect Nominal → DegradedMultipath → Nominal." },
+      teleport: { dur: 75, from: 25, to: 55, text: "The fixes jump 5 km east and 2 km north from 25 s to 55 s. Expect Nominal → ConfirmedSpoof → RecoveryAcquisition → Nominal." },
+      frogboil: { dur: 75, from: 20, to: 55, text: "The fixes creep away at 3.5 m/s from 20 s to 55 s. Expect Nominal → SuspectSpoof → ConfirmedSpoof → RecoveryAcquisition → Nominal." },
+      jammer: { dur: 75, from: 20, to: 50, text: "Noise drowns the signal and no fix arrives from 20 s to 50 s. Expect Nominal → JammedDenied → RecoveryAcquisition → Nominal." },
+      highway: { dur: 75, text: "The signal is clean all the way. Expect Nominal throughout." }
+    };
+
     const ORIGIN_LAT = 25.20, ORIGIN_LON = 55.27, ORIGIN_ALT = -17.2;
     const M_PER_DEG_LAT = 110775.87;
     const M_PER_DEG_LON = 100786.06;
@@ -1197,6 +1221,9 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
 
     function isDark() {
       return document.documentElement.getAttribute("data-theme") === "dark";
+    }
+    function stateName(st) {
+      return STATES[st] || `State ${st}`;
     }
     function stateColorForTheme(stName) {
       if (stName === "Nominal" && isDark()) return "#79b99e";
@@ -1224,6 +1251,9 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     // Manual injections in force at second `t`: the latest change made at or before it.
     function injectionAt(t) {
       return sim.changes.filter((c) => c.t <= t).pop();
+    }
+    function anyInjection(inj) {
+      return Object.keys(INJECT_BUTTONS).some((k) => inj[k]);
     }
     function atEnd() {
       return sim.displayT >= sim.dur;
@@ -1280,7 +1310,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
 
     function initSim() {
       const kind = document.getElementById("scenarioSelect").value;
-      const dur = kind === "tunnel" ? 110 : 75;
+      const { dur } = SCENARIOS[kind];
       wasm.gekkzero_init(1); // RawGnss tier
       sim = {
         kind, dur, tSec: 0, rng: mulberry32(42),
@@ -1340,11 +1370,12 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
 
       sim.gt.push([sim.x, sim.y]);
 
-      const autoTunnel = kind === "tunnel" && t >= 20 && t <= 80;
-      const autoJam    = kind === "jammer" && t >= 20 && t <= 50;
-      const autoMp     = kind === "marina" && t >= 15 && t <= 55;
-      const autoTel    = kind === "teleport" && t >= 25 && t <= 55;
-      const autoRamp   = kind === "frogboil" && t >= 20 && t <= 55;
+      const fault = t >= SCENARIOS[kind].from && t <= SCENARIOS[kind].to;
+      const autoTunnel = kind === "tunnel" && fault;
+      const autoJam    = kind === "jammer" && fault;
+      const autoMp     = kind === "marina" && fault;
+      const autoTel    = kind === "teleport" && fault;
+      const autoRamp   = kind === "frogboil" && fault;
 
       if (autoJam) {
         wasm.gekkzero_push_raw_gnss(monoNs, 22.0, 1, -13.0, 1.5, NaN, NaN, 0, NaN, 0);
@@ -1387,8 +1418,9 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const brg = wasm.gekkzero_last_bearing_deg();
       const fl = (BigInt(wasm.gekkzero_last_fault_hi() >>> 0) << 32n) | BigInt(wasm.gekkzero_last_fault_lo() >>> 0);
       const err = Math.hypot(ex - sim.x, ey - sim.y);
-      sim.est.push([ex, ey, st, hpl]);
-      const sol = { st, nm, hpl, hplOverbound, score, altMsl, brg, fl, err };
+      const none = { hpl: NaN, altMsl: NaN, brg: NaN, err: NaN };
+      const sol = { st, nm, hpl, hplOverbound, score, altMsl, brg, fl, err, jam: autoJam, ...(st === 0 ? none : {}) };
+      sim.est.push(st === 0 ? [NaN, NaN, st, NaN] : [ex, ey, st, hpl]); // no position before the first fix
       sim.sols.push(sol);
 
       let ticks = 1;
@@ -1419,17 +1451,18 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     function showStatus() {
       const n = sim.displayT + 1;
       const s = sim.sols[sim.displayT];
-      const stName = STATES[s.st] || "Uninit";
+      const stName = stateName(s.st);
       const col = stateColorForTheme(stName);
       const safeScore = Number.isFinite(s.score) ? Math.max(0, Math.min(1, s.score)) : 0;
-      const modeName = MODES[s.nm] || "Initializing";
+      const modeName = MODES[s.nm] || `Mode ${s.nm}`;
       document.getElementById("stateVal").textContent = stName;
       document.getElementById("stateVal").style.color = col;
+      $("stateNote").textContent = STATE_TEXT[stName] || "";
       document.getElementById("stateBox").style.borderColor = col + "66";
       document.getElementById("navVal").textContent = modeName;
       document.getElementById("errVal").textContent = fmtNum(s.err, 1, " m");
       document.getElementById("hplVal").textContent = fmtNum(s.hpl, 1, s.hplOverbound ? " m" : " m*");
-      document.getElementById("brgVal").textContent = fmtNum(s.brg, 0, "°");
+      document.getElementById("brgVal").textContent = fmtNum(Math.round(s.brg) % 360, 0, "°");
       document.getElementById("altVal").textContent = fmtNum(s.altMsl, 1, " m");
       document.getElementById("scoreVal").textContent = safeScore.toFixed(2);
       const fill = document.getElementById("scoreFill");
@@ -1443,7 +1476,13 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const pending = Object.keys(INJECT_BUTTONS).some((k) => now[k] !== next[k]);
       if (pending && !overrides.length) overrides.push("MAN:OFF");
       const overrideSuffix = overrides.length ? ` · ${overrides.join("+")}${pending ? ` from t = ${n}s` : ""}` : "";
-      document.getElementById("hudLeft").textContent = `t = ${sim.displayT}s · ${sim.kind} · Raw ${sim.raw[sim.displayT] ? "ON" : "BLACKOUT"}${overrideSuffix}`;
+      const fix = sim.raw[sim.displayT], truth = sim.gt[sim.displayT];
+      const rawOff = fix ? Math.hypot(fix[0] - truth[0], fix[1] - truth[1]) : 0;
+      const rawText = !fix ? (s.jam ? "JAMMED" : "BLACKOUT") : rawOff >= FAR_M ? `${(rawOff / 1000).toFixed(1)} km off the map` : "ON";
+      document.getElementById("hudLeft").textContent = `t = ${sim.displayT}s · ${sim.kind} · Raw ${rawText}${overrideSuffix}`;
+      $("scenarioNote").textContent = sim.changes.some((c) => c.t <= n && anyInjection(c))
+        ? "You injected a fault, so this run no longer follows its script. The panel explains each state as it comes up."
+        : SCENARIOS[sim.kind].text;
       document.getElementById("hudRight").textContent = `Loop tick avg (incl. JS): ${fmtNum(s.tickUs, 1, " µs")}`;
       document.getElementById("scrub").value = String(sim.displayT);
       document.getElementById("timeLbl").textContent = sim.displayT + "s";
@@ -1451,18 +1490,18 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
 
       const faultsBox = document.getElementById("faultsBox");
       const chipNodes = [];
-      for (let b = 0; b < FAULTS.length; b++) {
+      for (let b = 0; b < 64; b++) {
         if ((s.fl & (1n << BigInt(b))) !== 0n) {
           const span = document.createElement("span");
           span.className = "chip";
-          span.textContent = FAULTS[b];
+          span.textContent = FAULTS[b] || `BIT_${b}`;
           chipNodes.push(span);
         }
       }
       if (chipNodes.length) {
         faultsBox.replaceChildren(...chipNodes);
       } else {
-        faultsBox.textContent = "None — all observable layers clean.";
+        faultsBox.textContent = "None raised.";
       }
     }
 
@@ -1552,7 +1591,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       }
       ctx.stroke();
 
-      const col = stateColorForTheme(STATES[lastE[2]] || "Uninit");
+      const col = stateColorForTheme(stateName(lastE[2]));
       const hplDot = document.getElementById("hplLegendDot");
       hplDot.style.background = col + "44";
       hplDot.style.borderColor = col;
