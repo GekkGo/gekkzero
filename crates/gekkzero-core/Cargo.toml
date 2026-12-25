@@ -1,0 +1,12 @@
+[package]
+name = "gekkzero-core"
+description = "GekkZero zero-alloc #![no_std] positioning kernel: ENU/FLU math, 24-DoF FEJ-ESKF, and integrity primitives."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+libm.workspace = true

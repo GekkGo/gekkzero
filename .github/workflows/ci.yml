@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
+      - name: Format check
+        run: cargo fmt --all -- --check
+      - name: Clippy (strict)
+        run: |
+          cargo clippy --workspace --exclude gekkzero-wasm --all-targets -- -D warnings
+          cargo clippy --release --target wasm32-unknown-unknown -p gekkzero-wasm -- -D warnings
+      - name: Unit, integration & zero-alloc hot-path tests
+        run: cargo test --workspace
+      - name: Benchmark quick suite (determinism & scorecard)
+        run: cargo run --release -p gekkzero-cli -- bench --verify-determinism
+      - name: Check no_std core builds for wasm32
+        run: cargo build --release --target wasm32-unknown-unknown -p gekkzero-wasm

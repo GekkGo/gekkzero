@@ -1,0 +1,12 @@
+[package]
+name = "gekkzero-graph"
+description = "Setae/GekkZero v0.5 foundation: #![no_std] zero-alloc S2-Hilbert encoder & .ggtile v2 (GGGT) 3D road-graph decoder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+libm.workspace = true

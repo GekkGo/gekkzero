@@ -1,0 +1,160 @@
+//! Die-temperature bias spline `b(T_imu)`, multi-cue ZUPT/ZARU detector,
+//! and smartphone mount-mode classifier (zero heap allocation).
+
+use gekkzero_core::math::{Vec3, clamp};
+use gekkzero_core::types::{ImuSample, MountMode};
+
+pub const TEMP_BINS: usize = 8; // 0°C .. 70°C (10°C spacing — covers Dubai 18°C AC to 65°C windshield!)
+
+/// Out-of-state MEMS die-temperature bias spline updated ONLY in `Nominal` ZUPT/cruise.
+#[derive(Clone, Copy, Debug)]
+pub struct ThermalBiasSpline {
+    accel_bins: [Vec3; TEMP_BINS],
+    gyro_bins: [Vec3; TEMP_BINS],
+    counts: [u32; TEMP_BINS],
+}
+
+impl Default for ThermalBiasSpline {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ThermalBiasSpline {
+    pub const fn new() -> Self {
+        Self {
+            accel_bins: [Vec3::ZERO; TEMP_BINS],
+            gyro_bins: [Vec3::ZERO; TEMP_BINS],
+            counts: [0; TEMP_BINS],
+        }
+    }
+
+    #[inline]
+    fn temp_to_pos(temp_c: f32) -> f64 {
+        clamp((temp_c as f64) / 10.0, 0.0, (TEMP_BINS - 1) as f64)
+    }
+
+    pub fn observe(&mut self, temp_c: f32, ba_resid: Vec3, bg_resid: Vec3) {
+        if !temp_c.is_finite() {
+            return;
+        }
+        let idx = (Self::temp_to_pos(temp_c) + 0.5) as usize;
+        let idx = idx.min(TEMP_BINS - 1);
+        let c = self.counts[idx];
+        let alpha = if c < 10 { 0.2 } else { 0.02 };
+        self.accel_bins[idx] = self.accel_bins[idx] * (1.0 - alpha) + ba_resid * alpha;
+        self.gyro_bins[idx] = self.gyro_bins[idx] * (1.0 - alpha) + bg_resid * alpha;
+        self.counts[idx] = c.saturating_add(1);
+    }
+
+    /// Linearly interpolate `(tco_ba, tco_bg)` for current die temperature `T_imu`.
+    pub fn lookup(&self, temp_c: f32) -> (Vec3, Vec3) {
+        if !temp_c.is_finite() {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
+        let pos = Self::temp_to_pos(temp_c);
+        let i0 = pos as usize;
+        let i1 = (i0 + 1).min(TEMP_BINS - 1);
+        let f = pos - (i0 as f64);
+        if self.counts[i0] == 0 && self.counts[i1] == 0 {
+            return (Vec3::ZERO, Vec3::ZERO);
+        }
+        if self.counts[i1] == 0 {
+            return (self.accel_bins[i0], self.gyro_bins[i0]);
+        }
+        if self.counts[i0] == 0 {
+            return (self.accel_bins[i1], self.gyro_bins[i1]);
+        }
+        let ba = self.accel_bins[i0] * (1.0 - f) + self.accel_bins[i1] * f;
+        let bg = self.gyro_bins[i0] * (1.0 - f) + self.gyro_bins[i1] * f;
+        (ba, bg)
+    }
+}
+
+/// Sliding-window multi-cue standstill & mount-mode detector (rejects AC/engine idle hum).
+#[derive(Clone, Copy, Debug)]
+pub struct MotionCueDetector {
+    lp_accel: Vec3,
+    lp_gyro: Vec3,
+    lp_accel_norm_mean: f64,
+    lp_accel_norm_var: f64,
+    hp_accel_energy: f64,
+    gyro_norm_ema: f64,
+    stationary_dur_s: f64,
+    pub mount_mode: MountMode,
+    initialized: bool,
+}
+
+impl Default for MotionCueDetector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MotionCueDetector {
+    pub const fn new() -> Self {
+        Self {
+            lp_accel: Vec3::ZERO,
+            lp_gyro: Vec3::ZERO,
+            lp_accel_norm_mean: 9.8,
+            lp_accel_norm_var: 0.0,
+            hp_accel_energy: 0.0,
+            gyro_norm_ema: 0.0,
+            stationary_dur_s: 0.0,
+            mount_mode: MountMode::RigidMount,
+            initialized: false,
+        }
+    }
+
+    /// Feed IMU sample; returns `(is_stationary_zupt, roughness_var)`.
+    pub fn update(&mut self, s: &ImuSample, dt_s: f64) -> (bool, f64) {
+        let a = Vec3::from_array(s.accel_mps2);
+        let g = Vec3::from_array(s.gyro_rad_s);
+        if !self.initialized {
+            self.lp_accel = a;
+            self.lp_gyro = g;
+            self.lp_accel_norm_mean = a.norm();
+            self.initialized = true;
+            return (false, 0.0);
+        }
+        let alpha_lp = clamp(dt_s / 0.25, 0.01, 0.5); // ~0.6–3 Hz low-pass
+        let prev_lp_a = self.lp_accel;
+        self.lp_accel = prev_lp_a * (1.0 - alpha_lp) + a * alpha_lp;
+        self.lp_gyro = self.lp_gyro * (1.0 - alpha_lp) + g * alpha_lp;
+
+        let lp_norm = self.lp_accel.norm();
+        let diff_lp = lp_norm - self.lp_accel_norm_mean;
+        self.lp_accel_norm_mean += alpha_lp * diff_lp;
+        self.lp_accel_norm_var = (1.0 - alpha_lp) * self.lp_accel_norm_var + alpha_lp * diff_lp * diff_lp;
+
+        // High-pass energy isolates engine/road vibration without corrupting standstill test
+        let hp_a = a - self.lp_accel;
+        self.hp_accel_energy = 0.9 * self.hp_accel_energy + 0.1 * hp_a.norm_sq();
+        let g_norm = g.norm();
+        self.gyro_norm_ema = 0.9 * self.gyro_norm_ema + 0.1 * g_norm;
+
+        // Multi-cue ZUPT: band-limited accel variance & low-passed gyro rate stay near zero
+        // even when engine idle vibrates at 20–50 Hz!
+        let cue_ok = self.lp_accel_norm_var < 0.012 && self.lp_gyro.norm() < 0.015;
+        if cue_ok {
+            self.stationary_dur_s += dt_s;
+        } else {
+            self.stationary_dur_s = 0.0;
+        }
+
+        // Simple mount-mode classifier (protects NHC during handheld pickup!)
+        self.mount_mode = if g_norm > 0.65 || self.gyro_norm_ema > 0.55 {
+            MountMode::HandheldDetached
+        } else if self.hp_accel_energy > 4.0 {
+            MountMode::VibratingMount
+        } else {
+            MountMode::RigidMount
+        };
+
+        (self.stationary_dur_s >= 0.7, self.hp_accel_energy)
+    }
+
+    pub fn is_stationary(&self) -> bool {
+        self.stationary_dur_s >= 0.7
+    }
+}

@@ -1,0 +1,24 @@
+# GekkZero — `GekkGo/gekkzero` license & advisory policy (`cargo-deny`)
+# Enforces pure Apache-2.0 / MIT inside all engine & binding crates.
+# ODbL road-graph packs (.ggtile) live in physically separate archives.
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[advisories]
+version = 2
+yanked = "deny"

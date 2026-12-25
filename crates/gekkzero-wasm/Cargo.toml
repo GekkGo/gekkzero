@@ -1,0 +1,16 @@
+[package]
+name = "gekkzero-wasm"
+description = "Compact #![no_std] WebAssembly build of GekkZero v0.1 for browser replay demos."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gekkzero-core.workspace = true
+gekkzero-fusion.workspace = true

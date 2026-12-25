@@ -1,0 +1,18 @@
+[package]
+name = "gekkzero-replay"
+description = "MCAP (0.26.x) replay, physics-accurate synthetic Dubai benchmark scenarios, fault injector, and scorecard metrics."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+libm.workspace = true
+mcap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gekkzero-core.workspace = true
+gekkzero-anti-spoof.workspace = true
+gekkzero-fusion.workspace = true

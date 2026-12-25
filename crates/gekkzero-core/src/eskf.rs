@@ -1,0 +1,816 @@
+//! **26-Nominal / 24-Error-DoF FEJ-ESKF** (First-Estimates Jacobian Error-State Kalman Filter).
+//!
+//! Error state indices (`ERR_DIM = 24`):
+//! - `0..3`   : `δp` (`p_P^N` ENU meters relative to local origin)
+//! - `3..6`   : `δv` (`v_P^N` ENU m/s)
+//! - `6..9`   : `δθ` (right-multiplicative attitude error `P → N`, `R = R̂ exp([δθ]_×)`)
+//! - `9..12`  : `δb_a` (phone-frame accel bias, m/s²)
+//! - `12..15` : `δb_g` (phone-frame gyro bias, rad/s)
+//! - `15`     : `δb_p` (barometer pressure bias, Pa)
+//! - `16`     : `δb_p_dot` (barometer drift rate, Pa/s; strong OU mean-reverting prior)
+//! - `17`     : `δs_odo` (optional vehicle speed scale factor, nominal `1.0`)
+//! - `18..21` : `δφ_VP` (right-multiplicative phone→vehicle mount error `R_VP = R̂_VP exp([δφ_VP]_×)`)
+//! - `21`     : `δb_clk` (GNSS clock bias, meters)
+//! - `22`     : `δb_clk_dot` (GNSS clock drift, m/s)
+//! - `23`     : `δdt_odo` (optional OBD-II latency offset, seconds)
+//!
+//! Static lever arm `r_VP^V` is kept configurable (not in state) because flat yaw turns
+//! only observe `r_x` via NHC (RFC-0001 §4.2 / M4).
+
+use crate::integrity::nis;
+use crate::math::{
+    Mat3, Quat, Vec3, clamp, invert_spd_small, omega_ie_enu, somigliana_gravity,
+};
+
+pub const ERR_DIM: usize = 24;
+
+pub const IDX_P: usize = 0;
+pub const IDX_V: usize = 3;
+pub const IDX_THETA: usize = 6;
+pub const IDX_BA: usize = 9;
+pub const IDX_BG: usize = 12;
+pub const IDX_BP: usize = 15;
+pub const IDX_BP_DOT: usize = 16;
+pub const IDX_S_ODO: usize = 17;
+pub const IDX_PHI_VP: usize = 18;
+pub const IDX_CLK_B: usize = 21;
+pub const IDX_CLK_D: usize = 22;
+pub const IDX_DT_ODO: usize = 23;
+
+#[derive(Clone, Copy, Debug)]
+pub struct EskfConfig {
+    pub lat_deg: f64,
+    /// Static rear-axle → phone lever arm in vehicle FLU frame (m).
+    pub lever_arm_vp_v: Vec3,
+    /// IMU white noise density (m/s²/√Hz, rad/s/√Hz).
+    pub accel_noise_std: f64,
+    pub gyro_noise_std: f64,
+    /// Gauss-Markov bias random-walk drivers and correlation times (s).
+    pub ba_rw_std: f64,
+    pub bg_rw_std: f64,
+    pub tau_ba_s: f64,
+    pub tau_bg_s: f64,
+    pub bp_dot_rw_std: f64,
+    pub tau_bp_dot_s: f64,
+    pub s_odo_rw_std: f64,
+    pub mount_rw_std: f64,
+    pub clk_drift_rw_std: f64,
+    /// Suspension body-roll compliance factor (rad per m/s² lateral accel),
+    /// kept distinct from road banking slope (opposite sign in FLU!).
+    pub body_roll_rad_per_mps2: f64,
+}
+
+impl Default for EskfConfig {
+    fn default() -> Self {
+        // Mid-range smartphone MEMS defaults (BMI263 / LSM6DSO class).
+        Self {
+            lat_deg: 25.2,
+            lever_arm_vp_v: Vec3::new(1.8, 0.0, 0.9),
+            accel_noise_std: 0.08,
+            gyro_noise_std: 0.008,
+            ba_rw_std: 0.003,
+            bg_rw_std: 0.000_15,
+            tau_ba_s: 600.0,
+            tau_bg_s: 600.0,
+            bp_dot_rw_std: 0.05,
+            tau_bp_dot_s: 120.0,
+            s_odo_rw_std: 1e-4,
+            mount_rw_std: 1e-5,
+            clk_drift_rw_std: 0.5,
+            body_roll_rad_per_mps2: 0.007, // ~4° per 1 g
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NhcUpdateResult {
+    pub residual: [f64; 2],
+    pub nis: f64,
+    pub accepted: bool,
+}
+
+/// 26-Nominal / 24-Error-DoF FEJ-ESKF (zero heap allocation).
+#[derive(Clone, Debug)]
+pub struct FejEskf {
+    pub cfg: EskfConfig,
+    // Nominal state (26 scalars)
+    pub p: Vec3,
+    pub v: Vec3,
+    pub q_np: Quat,
+    pub b_a: Vec3,
+    pub b_g: Vec3,
+    pub b_p: f64,
+    pub b_p_dot: f64,
+    pub s_odo: f64,
+    pub q_vp: Quat,
+    pub b_clk_m: f64,
+    pub b_clk_dot_mps: f64,
+    pub dt_odo_s: f64,
+    // Error covariance (24×24 = 4.5 KiB)
+    pub cov: [[f64; ERR_DIM]; ERR_DIM],
+    // FEJ linearization anchors (prevent spurious yaw observability gain!)
+    fej_p: Vec3,
+    fej_v: Vec3,
+    fej_q_np: Quat,
+    prev_gyro: Vec3,
+    prev_accel: Vec3,
+    has_prev_imu: bool,
+    pub initialized: bool,
+    /// Optional out-of-state die-temp compensation added directly to biases.
+    pub tco_ba: Vec3,
+    pub tco_bg: Vec3,
+}
+
+impl FejEskf {
+    pub fn new(cfg: EskfConfig) -> Self {
+        let mut s = Self {
+            cfg,
+            p: Vec3::ZERO,
+            v: Vec3::ZERO,
+            q_np: Quat::IDENTITY,
+            b_a: Vec3::ZERO,
+            b_g: Vec3::ZERO,
+            b_p: 0.0,
+            b_p_dot: 0.0,
+            s_odo: 1.0,
+            q_vp: Quat::IDENTITY,
+            b_clk_m: 0.0,
+            b_clk_dot_mps: 0.0,
+            dt_odo_s: 0.0,
+            cov: [[0.0; ERR_DIM]; ERR_DIM],
+            fej_p: Vec3::ZERO,
+            fej_v: Vec3::ZERO,
+            fej_q_np: Quat::IDENTITY,
+            prev_gyro: Vec3::ZERO,
+            prev_accel: Vec3::ZERO,
+            has_prev_imu: false,
+            initialized: false,
+            tco_ba: Vec3::ZERO,
+            tco_bg: Vec3::ZERO,
+        };
+        s.reset_default_cov();
+        s
+    }
+
+    pub fn reset_default_cov(&mut self) {
+        self.cov = [[0.0; ERR_DIM]; ERR_DIM];
+        for i in 0..3 {
+            self.cov[IDX_P + i][IDX_P + i] = 25.0; // 5 m 1σ
+            self.cov[IDX_V + i][IDX_V + i] = 4.0; // 2 m/s 1σ
+            self.cov[IDX_THETA + i][IDX_THETA + i] = 0.05; // ~13° 1σ
+            self.cov[IDX_BA + i][IDX_BA + i] = 0.04; // ~20 mg turn-on 1σ
+            self.cov[IDX_BG + i][IDX_BG + i] = 1e-4; // ~0.57°/s turn-on 1σ
+            self.cov[IDX_PHI_VP + i][IDX_PHI_VP + i] = 0.02;
+        }
+        self.cov[IDX_BP][IDX_BP] = 2_500.0; // 50 Pa
+        self.cov[IDX_BP_DOT][IDX_BP_DOT] = 1.0;
+        self.cov[IDX_S_ODO][IDX_S_ODO] = 0.000_4; // 2%
+        self.cov[IDX_CLK_B][IDX_CLK_B] = 1e6;
+        self.cov[IDX_CLK_D][IDX_CLK_D] = 1e4;
+        self.cov[IDX_DT_ODO][IDX_DT_ODO] = 0.002_5;
+    }
+
+    pub fn initialize(&mut self, p: Vec3, v: Vec3, q_np: Quat, q_vp: Quat) {
+        self.p = p;
+        self.v = v;
+        self.q_np = q_np.normalize();
+        self.q_vp = q_vp.normalize();
+        self.fej_p = self.p;
+        self.fej_v = self.v;
+        self.fej_q_np = self.q_np;
+        self.has_prev_imu = false;
+        self.initialized = true;
+        self.reset_default_cov();
+    }
+
+    /// Re-anchor position cleanly on a verified continuity break (e.g., tunnel exit >200 m drift).
+    pub fn reset_position(&mut self, p: Vec3, pos_cov: Mat3) {
+        self.p = p;
+        self.fej_p = p;
+        for i in 0..3 {
+            for j in 0..ERR_DIM {
+                self.cov[IDX_P + i][j] = 0.0;
+                self.cov[j][IDX_P + i] = 0.0;
+            }
+        }
+        for i in 0..3 {
+            for j in 0..3 {
+                self.cov[IDX_P + i][IDX_P + j] = pos_cov.0[i][j];
+            }
+        }
+    }
+
+    /// Vehicle body forward velocity `v_V^V` in FLU frame (accounting for lever arm!).
+    pub fn vehicle_velocity_v(&self, gyro_m: Vec3) -> Vec3 {
+        let r_np = self.q_np.to_mat3();
+        let r_vp = self.q_vp.to_mat3();
+        let v_p_p = r_np.transpose().mul_vec(self.v);
+        let omega_hat = gyro_m - self.b_g - self.tco_bg;
+        let omega_v = r_vp.mul_vec(omega_hat);
+        r_vp.mul_vec(v_p_p) - omega_v.cross(self.cfg.lever_arm_vp_v)
+    }
+
+    /// Strapdown propagation with coning/sculling midpoint, Earth rate & Coriolis,
+    /// and FEJ covariance propagation (`P ← Φ P Φᵀ + Q_d`).
+    pub fn propagate_imu(&mut self, accel_m: Vec3, gyro_m: Vec3, dt: f64, mount_rw_scale: f64) {
+        if !self.initialized || !(dt > 0.0 && dt <= 0.5) {
+            self.prev_accel = accel_m;
+            self.prev_gyro = gyro_m;
+            self.has_prev_imu = true;
+            return;
+        }
+        let f_hat = accel_m - self.b_a - self.tco_ba;
+        let omega_hat = gyro_m - self.b_g - self.tco_bg;
+        let omega_prev = if self.has_prev_imu {
+            self.prev_gyro - self.b_g - self.tco_bg
+        } else {
+            omega_hat
+        };
+        let f_prev = if self.has_prev_imu {
+            self.prev_accel - self.b_a - self.tco_ba
+        } else {
+            f_hat
+        };
+
+        let g_val = somigliana_gravity(self.cfg.lat_deg, self.p.z);
+        let g_n = Vec3::new(0.0, 0.0, -g_val);
+        let omega_ie_n = omega_ie_enu(self.cfg.lat_deg);
+
+        // Two-sample coning correction: Δθ + (1/12) (Δθ_prev × Δθ_curr)
+        let dtheta_prev = omega_prev.scale(dt);
+        let dtheta_curr = omega_hat.scale(dt);
+        let coning = dtheta_prev.cross(dtheta_curr).scale(1.0 / 12.0);
+        let r_np_old = self.q_np.to_mat3();
+        let omega_ie_p = r_np_old.transpose().mul_vec(omega_ie_n);
+        let dtheta_net = omega_hat.scale(dt) + coning - omega_ie_p.scale(dt);
+
+        // Midpoint sculling-compensated specific force into ENU
+        let dv_body = (f_prev + f_hat).scale(0.5 * dt);
+        let sculling = dtheta_curr.cross(dv_body).scale(0.5);
+        let r_mid = self.q_np.mul(Quat::exp(dtheta_net.scale(0.5))).to_mat3();
+        let a_n = r_mid.mul_vec(dv_body + sculling).scale(1.0 / dt)
+            + g_n
+            - omega_ie_n.cross(self.v).scale(2.0);
+
+        // Update nominal kinematics
+        let v_old = self.v;
+        self.v = self.v + a_n.scale(dt);
+        self.p = self.p + (v_old + self.v).scale(0.5 * dt);
+        self.q_np = self.q_np.mul(Quat::exp(dtheta_net)).normalize();
+
+        // Update scalar RW nominal states
+        self.b_p += self.b_p_dot * dt;
+        self.b_p_dot *= libm::exp(-dt / self.cfg.tau_bp_dot_s);
+        self.b_clk_m += self.b_clk_dot_mps * dt;
+
+        // First-Estimates Jacobian propagation (use FEJ attitude for consistent yaw nullspace)
+        let r_fej = self.fej_q_np.to_mat3();
+        let f_fej = f_hat;
+        let dv_dtheta = r_fej.mul_mat(f_fej.skew()).scale(-dt);
+        let dv_dba = r_fej.scale(-dt);
+        let dth_dth = Mat3::IDENTITY.sub_mat(omega_hat.skew().scale(dt));
+
+        // Update FEJ states along nominal kinematics
+        self.fej_v = self.fej_v + a_n.scale(dt);
+        self.fej_p = self.fej_p + (self.fej_v).scale(dt);
+        self.fej_q_np = self.fej_q_np.mul(Quat::exp(dtheta_net)).normalize();
+
+        // Build sparse transition Φ = I + F*dt (only nonzero blocks applied explicitly for speed!)
+        let mut phi = [[0.0; ERR_DIM]; ERR_DIM];
+        for (i, row) in phi.iter_mut().enumerate() {
+            row[i] = 1.0;
+        }
+        let decay_ba = libm::exp(-dt / self.cfg.tau_ba_s);
+        let decay_bg = libm::exp(-dt / self.cfg.tau_bg_s);
+        let decay_bp_dot = libm::exp(-dt / self.cfg.tau_bp_dot_s);
+        for r in 0..3 {
+            phi[IDX_P + r][IDX_V + r] = dt;
+            phi[IDX_BA + r][IDX_BA + r] = decay_ba;
+            phi[IDX_BG + r][IDX_BG + r] = decay_bg;
+            phi[IDX_THETA + r][IDX_BG + r] = -dt;
+            for c in 0..3 {
+                phi[IDX_V + r][IDX_THETA + c] = dv_dtheta.0[r][c];
+                phi[IDX_V + r][IDX_BA + c] = dv_dba.0[r][c];
+                phi[IDX_THETA + r][IDX_THETA + c] = dth_dth.0[r][c];
+            }
+        }
+        phi[IDX_BP][IDX_BP_DOT] = dt;
+        phi[IDX_BP_DOT][IDX_BP_DOT] = decay_bp_dot;
+        phi[IDX_CLK_B][IDX_CLK_D] = dt;
+
+        // P ← Φ P Φᵀ
+        let mut tmp = [[0.0; ERR_DIM]; ERR_DIM];
+        for i in 0..ERR_DIM {
+            for j in 0..ERR_DIM {
+                let mut sum = 0.0;
+                for k in 0..ERR_DIM {
+                    if phi[i][k] != 0.0 {
+                        sum += phi[i][k] * self.cov[k][j];
+                    }
+                }
+                tmp[i][j] = sum;
+            }
+        }
+        for i in 0..ERR_DIM {
+            for j in 0..ERR_DIM {
+                let mut sum = 0.0;
+                for k in 0..ERR_DIM {
+                    if phi[j][k] != 0.0 {
+                        sum += tmp[i][k] * phi[j][k];
+                    }
+                }
+                self.cov[i][j] = sum;
+            }
+        }
+
+        // Add continuous-time discretized process noise Q_d
+        let qa = self.cfg.accel_noise_std * self.cfg.accel_noise_std * dt;
+        let qg = self.cfg.gyro_noise_std * self.cfg.gyro_noise_std * dt;
+        let qba = self.cfg.ba_rw_std * self.cfg.ba_rw_std * dt;
+        let qbg = self.cfg.bg_rw_std * self.cfg.bg_rw_std * dt;
+        let qvp = self.cfg.mount_rw_std * mount_rw_scale * self.cfg.mount_rw_std * mount_rw_scale * dt;
+        for i in 0..3 {
+            self.cov[IDX_V + i][IDX_V + i] += qa;
+            self.cov[IDX_P + i][IDX_P + i] += 0.25 * qa * dt * dt;
+            self.cov[IDX_THETA + i][IDX_THETA + i] += qg;
+            self.cov[IDX_BA + i][IDX_BA + i] += qba;
+            self.cov[IDX_BG + i][IDX_BG + i] += qbg;
+            self.cov[IDX_PHI_VP + i][IDX_PHI_VP + i] += qvp;
+        }
+        self.cov[IDX_BP][IDX_BP] += 0.04 * dt; // ambient weather jitter floor
+        self.cov[IDX_BP_DOT][IDX_BP_DOT] += self.cfg.bp_dot_rw_std * self.cfg.bp_dot_rw_std * dt;
+        self.cov[IDX_S_ODO][IDX_S_ODO] += self.cfg.s_odo_rw_std * self.cfg.s_odo_rw_std * dt;
+        self.cov[IDX_CLK_D][IDX_CLK_D] += self.cfg.clk_drift_rw_std * self.cfg.clk_drift_rw_std * dt;
+
+        self.symmetrize_cov();
+        self.prev_accel = accel_m;
+        self.prev_gyro = gyro_m;
+        self.has_prev_imu = true;
+    }
+
+    /// Exact finite-difference-verified NHC Jacobian (`2 × ERR_DIM`) and residual.
+    pub fn nhc_residual_and_jacobian(
+        &self,
+        gyro_m: Vec3,
+    ) -> ([f64; 2], [[f64; ERR_DIM]; 2]) {
+        let r_np = self.q_np.to_mat3();
+        let r_vp = self.q_vp.to_mat3();
+        let v_p_p = r_np.transpose().mul_vec(self.v);
+        let omega_hat = gyro_m - self.b_g - self.tco_bg;
+        let r_arm = self.cfg.lever_arm_vp_v;
+        let v_v = r_vp.mul_vec(v_p_p) - r_vp.mul_vec(omega_hat).cross(r_arm);
+        let resid = [v_v.y, v_v.z];
+
+        // Verified H_NHC blocks (RFC-0001 §4.4):
+        // ∂v_V/∂δv     =  R_VP * R_NPᵀ
+        // ∂v_V/∂δθ     =  R_VP * [v_P^P]_×
+        // ∂v_V/∂δb_g   = -[r_VP]_× * R_VP
+        // ∂v_V/∂δφ_VP  = -R_VP * [v_P^P]_× - [r_VP]_× * R_VP * [ω̂]_×
+        let j_v = r_vp.mul_mat(r_np.transpose());
+        let j_theta = r_vp.mul_mat(v_p_p.skew());
+        let j_bg = r_arm.skew().mul_mat(r_vp).scale(-1.0);
+        let j_phi = j_theta
+            .scale(-1.0)
+            .sub_mat(r_arm.skew().mul_mat(r_vp).mul_mat(omega_hat.skew()));
+
+        let mut h = [[0.0; ERR_DIM]; 2];
+        for (row_idx, h_row) in h.iter_mut().enumerate() {
+            let rr = row_idx + 1; // S_yz picks y (1) and z (2)
+            h_row[IDX_V..(IDX_V + 3)].copy_from_slice(&j_v.0[rr]);
+            h_row[IDX_THETA..(IDX_THETA + 3)].copy_from_slice(&j_theta.0[rr]);
+            h_row[IDX_BG..(IDX_BG + 3)].copy_from_slice(&j_bg.0[rr]);
+            h_row[IDX_PHI_VP..(IDX_PHI_VP + 3)].copy_from_slice(&j_phi.0[rr]);
+        }
+        (resid, h)
+    }
+
+    /// Apply dynamic Non-Holonomic Constraint update (`v_y^V = 0, v_z^V = 0`).
+    pub fn update_nhc(
+        &mut self,
+        gyro_m: Vec3,
+        accel_lat_abs: f64,
+        roughness_var: f64,
+        scale_r: f64,
+        nis_gate: f64,
+    ) -> NhcUpdateResult {
+        let v_v = self.vehicle_velocity_v(gyro_m);
+        if v_v.x.abs() < 1.5 || accel_lat_abs > 4.0 {
+            return NhcUpdateResult {
+                residual: [v_v.y, v_v.z],
+                nis: 0.0,
+                accepted: false,
+            };
+        }
+        let (resid, h) = self.nhc_residual_and_jacobian(gyro_m);
+        let omega_z = (self.q_vp.to_mat3().mul_vec(gyro_m - self.b_g - self.tco_bg)).z.abs();
+        let lat_term = 0.04 * v_v.x.abs() * omega_z;
+        let bank_term = 0.05 * accel_lat_abs;
+        let sig_y = (0.15 * 0.15 + lat_term * lat_term + bank_term * bank_term) * scale_r;
+        let sig_z = (0.12 * 0.12 + 0.08 * roughness_var.max(0.0)) * scale_r;
+        let r = [[sig_y, 0.0], [0.0, sig_z]];
+        // Measurement is z = 0, so innovation ν = 0 - h(x) = -resid
+        let nu = [-resid[0], -resid[1]];
+        let (nis_val, ok) = self.update_linear::<2>(&h, &nu, &r, nis_gate);
+        NhcUpdateResult {
+            residual: resid,
+            nis: nis_val,
+            accepted: ok,
+        }
+    }
+
+    /// Zero-Velocity Update (`v_P^N = 0`).
+    pub fn update_zupt(&mut self, std_mps: f64) -> f64 {
+        let mut h = [[0.0; ERR_DIM]; 3];
+        for i in 0..3 {
+            h[i][IDX_V + i] = 1.0;
+        }
+        let nu = [-self.v.x, -self.v.y, -self.v.z];
+        let v = std_mps * std_mps;
+        let r = [[v, 0.0, 0.0], [0.0, v, 0.0], [0.0, 0.0, v]];
+        self.update_linear::<3>(&h, &nu, &r, 1e6).0
+    }
+
+    /// Zero-Angular-Rate Update (`ω_m = b_g + tco_bg`).
+    pub fn update_zaru(&mut self, gyro_m: Vec3, std_rad_s: f64) -> f64 {
+        let mut h = [[0.0; ERR_DIM]; 3];
+        for i in 0..3 {
+            h[i][IDX_BG + i] = 1.0;
+        }
+        let nu_v = gyro_m - self.b_g - self.tco_bg;
+        let nu = [nu_v.x, nu_v.y, nu_v.z];
+        let v = std_rad_s * std_rad_s;
+        let r = [[v, 0.0, 0.0], [0.0, v, 0.0], [0.0, 0.0, v]];
+        self.update_linear::<3>(&h, &nu, &r, 1e6).0
+    }
+
+    /// GNSS 3D position update with explicit caller-supplied NIS gate.
+    pub fn update_gnss_pos(&mut self, meas_enu: Vec3, r_pos: Mat3, nis_gate: f64) -> (f64, bool) {
+        let mut h = [[0.0; ERR_DIM]; 3];
+        for i in 0..3 {
+            h[i][IDX_P + i] = 1.0;
+        }
+        let nu = [meas_enu.x - self.p.x, meas_enu.y - self.p.y, meas_enu.z - self.p.z];
+        self.update_linear::<3>(&h, &nu, &r_pos.0, nis_gate)
+    }
+
+    /// GNSS 3D velocity update (unaffected by accumulated DR position drift — critical at tunnel exit!).
+    pub fn update_gnss_vel(&mut self, meas_vel: Vec3, r_vel: Mat3, nis_gate: f64) -> (f64, bool) {
+        let mut h = [[0.0; ERR_DIM]; 3];
+        for i in 0..3 {
+            h[i][IDX_V + i] = 1.0;
+        }
+        let nu = [meas_vel.x - self.v.x, meas_vel.y - self.v.y, meas_vel.z - self.v.z];
+        self.update_linear::<3>(&h, &nu, &r_vel.0, nis_gate)
+    }
+
+    /// Differential barometric altitude update relative to anchored reference `(p_ref, z_ref)`.
+    pub fn update_baro_height(&mut self, rel_h_baro_m: f64, z_ref_m: f64, std_m: f64, nis_gate: f64) -> (f64, bool) {
+        let mut h = [[0.0; ERR_DIM]; 1];
+        h[0][IDX_P + 2] = 1.0;
+        let nu = [(z_ref_m + rel_h_baro_m) - self.p.z];
+        let r = [[std_m * std_m]];
+        self.update_linear::<1>(&h, &nu, &r, nis_gate)
+    }
+
+    /// Optional vehicle speed sensor (OBD-II / Android Auto) in vehicle `+X_V` axis.
+    pub fn update_vehicle_speed(&mut self, speed_mps: f64, gyro_m: Vec3, std_mps: f64) -> (f64, bool) {
+        let r_np = self.q_np.to_mat3();
+        let r_vp = self.q_vp.to_mat3();
+        let v_v = self.vehicle_velocity_v(gyro_m);
+        let j_v = r_vp.mul_mat(r_np.transpose());
+        let mut h = [[0.0; ERR_DIM]; 1];
+        for c in 0..3 {
+            h[0][IDX_V + c] = self.s_odo * j_v.0[0][c];
+        }
+        h[0][IDX_S_ODO] = v_v.x;
+        let nu = [speed_mps - self.s_odo * v_v.x];
+        let r = [[std_mps * std_mps]];
+        self.update_linear::<1>(&h, &nu, &r, 25.0)
+    }
+
+    /// Compute pre-fit NIS for a GNSS position measurement *without* updating state.
+    pub fn gnss_pos_nis(&self, meas_enu: Vec3, r_pos: Mat3) -> f64 {
+        let nu = [meas_enu.x - self.p.x, meas_enu.y - self.p.y, meas_enu.z - self.p.z];
+        let mut s = r_pos.0;
+        for i in 0..3 {
+            for j in 0..3 {
+                s[i][j] += self.cov[IDX_P + i][IDX_P + j];
+            }
+        }
+        nis::<3>(&nu, &s).unwrap_or(f64::INFINITY)
+    }
+
+    /// Compute pre-fit NIS for a GNSS velocity measurement *without* updating state.
+    pub fn gnss_vel_nis(&self, meas_vel: Vec3, r_vel: Mat3) -> f64 {
+        let nu = [meas_vel.x - self.v.x, meas_vel.y - self.v.y, meas_vel.z - self.v.z];
+        let mut s = r_vel.0;
+        for i in 0..3 {
+            for j in 0..3 {
+                s[i][j] += self.cov[IDX_V + i][IDX_V + j];
+            }
+        }
+        nis::<3>(&nu, &s).unwrap_or(f64::INFINITY)
+    }
+
+    /// Core Joseph-form Kalman update (`zero heap alloc`).
+    fn update_linear<const M: usize>(
+        &mut self,
+        h: &[[f64; ERR_DIM]; M],
+        nu: &[f64; M],
+        r: &[[f64; M]; M],
+        nis_gate: f64,
+    ) -> (f64, bool) {
+        // S = H P Hᵀ + R
+        let mut ph_t = [[0.0; M]; ERR_DIM];
+        for i in 0..ERR_DIM {
+            for m in 0..M {
+                let mut sum = 0.0;
+                for k in 0..ERR_DIM {
+                    if h[m][k] != 0.0 {
+                        sum += self.cov[i][k] * h[m][k];
+                    }
+                }
+                ph_t[i][m] = sum;
+            }
+        }
+        let mut s = *r;
+        for i in 0..M {
+            for j in 0..M {
+                let mut sum = 0.0;
+                for k in 0..ERR_DIM {
+                    if h[i][k] != 0.0 {
+                        sum += h[i][k] * ph_t[k][j];
+                    }
+                }
+                s[i][j] += sum;
+            }
+        }
+        let nis_val = match nis::<M>(nu, &s) {
+            Some(v) => v,
+            None => return (f64::INFINITY, false),
+        };
+        if nis_val > nis_gate {
+            return (nis_val, false);
+        }
+        let s_inv = match invert_spd_small::<M>(&s) {
+            Some(inv) => inv,
+            None => return (f64::INFINITY, false),
+        };
+        // K = P Hᵀ S⁻¹
+        let mut k_gain = [[0.0; M]; ERR_DIM];
+        for i in 0..ERR_DIM {
+            for j in 0..M {
+                let mut sum = 0.0;
+                for m in 0..M {
+                    sum += ph_t[i][m] * s_inv[m][j];
+                }
+                k_gain[i][j] = sum;
+            }
+        }
+        // δx = K ν
+        let mut dx = [0.0; ERR_DIM];
+        for i in 0..ERR_DIM {
+            let mut sum = 0.0;
+            for m in 0..M {
+                sum += k_gain[i][m] * nu[m];
+            }
+            dx[i] = sum;
+        }
+        // Joseph form: P ← (I - KH) P (I - KH)ᵀ + K R Kᵀ
+        let mut i_kh = [[0.0; ERR_DIM]; ERR_DIM];
+        for i in 0..ERR_DIM {
+            i_kh[i][i] = 1.0;
+            for j in 0..ERR_DIM {
+                let mut kh = 0.0;
+                for m in 0..M {
+                    if h[m][j] != 0.0 {
+                        kh += k_gain[i][m] * h[m][j];
+                    }
+                }
+                i_kh[i][j] -= kh;
+            }
+        }
+        let mut tmp = [[0.0; ERR_DIM]; ERR_DIM];
+        for i in 0..ERR_DIM {
+            for j in 0..ERR_DIM {
+                let mut sum = 0.0;
+                for k in 0..ERR_DIM {
+                    sum += i_kh[i][k] * self.cov[k][j];
+                }
+                tmp[i][j] = sum;
+            }
+        }
+        let mut new_p = [[0.0; ERR_DIM]; ERR_DIM];
+        for i in 0..ERR_DIM {
+            for j in 0..ERR_DIM {
+                let mut sum = 0.0;
+                for k in 0..ERR_DIM {
+                    sum += tmp[i][k] * i_kh[j][k];
+                }
+                // + K R Kᵀ
+                let mut krk = 0.0;
+                for a in 0..M {
+                    let mut kr_a = 0.0;
+                    for b in 0..M {
+                        kr_a += k_gain[i][b] * r[b][a];
+                    }
+                    krk += kr_a * k_gain[j][a];
+                }
+                new_p[i][j] = sum + krk;
+            }
+        }
+        self.cov = new_p;
+        self.symmetrize_cov();
+        self.inject_error_state(&dx);
+        (nis_val, true)
+    }
+
+    fn inject_error_state(&mut self, dx: &[f64; ERR_DIM]) {
+        self.p = self.p + Vec3::new(dx[IDX_P], dx[IDX_P + 1], dx[IDX_P + 2]);
+        self.v = self.v + Vec3::new(dx[IDX_V], dx[IDX_V + 1], dx[IDX_V + 2]);
+        let dtheta = Vec3::new(dx[IDX_THETA], dx[IDX_THETA + 1], dx[IDX_THETA + 2]);
+        self.q_np = self.q_np.mul(Quat::exp(dtheta)).normalize();
+        self.b_a = self.b_a + Vec3::new(dx[IDX_BA], dx[IDX_BA + 1], dx[IDX_BA + 2]);
+        self.b_g = self.b_g + Vec3::new(dx[IDX_BG], dx[IDX_BG + 1], dx[IDX_BG + 2]);
+        self.b_p += dx[IDX_BP];
+        self.b_p_dot += dx[IDX_BP_DOT];
+        self.s_odo = clamp(self.s_odo + dx[IDX_S_ODO], 0.85, 1.15);
+        let dphi_vp = Vec3::new(dx[IDX_PHI_VP], dx[IDX_PHI_VP + 1], dx[IDX_PHI_VP + 2]);
+        self.q_vp = self.q_vp.mul(Quat::exp(dphi_vp)).normalize();
+        self.b_clk_m += dx[IDX_CLK_B];
+        self.b_clk_dot_mps += dx[IDX_CLK_D];
+        self.dt_odo_s = clamp(self.dt_odo_s + dx[IDX_DT_ODO], -0.5, 0.5);
+    }
+
+    fn symmetrize_cov(&mut self) {
+        for i in 0..ERR_DIM {
+            self.cov[i][i] = self.cov[i][i].max(1e-12);
+            for j in (i + 1)..ERR_DIM {
+                let s = 0.5 * (self.cov[i][j] + self.cov[j][i]);
+                self.cov[i][j] = s;
+                self.cov[j][i] = s;
+            }
+        }
+    }
+
+    pub fn pos_cov_enu(&self) -> Mat3 {
+        let mut m = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] = self.cov[IDX_P + i][IDX_P + j];
+            }
+        }
+        Mat3(m)
+    }
+
+    pub fn yaw_std_rad(&self) -> f64 {
+        libm::sqrt(self.cov[IDX_THETA + 2][IDX_THETA + 2].max(0.0))
+    }
+
+    /// Horizontal protection-level proxy (`k * sqrt(λ_max(P_2D))`).
+    pub fn hpl_m(&self, k_sigma: f64) -> f64 {
+        let a = self.cov[IDX_P][IDX_P];
+        let b = self.cov[IDX_P][IDX_P + 1];
+        let d = self.cov[IDX_P + 1][IDX_P + 1];
+        let tr = 0.5 * (a + d);
+        let diff = 0.5 * (a - d);
+        let lam_max = (tr + libm::sqrt(diff * diff + b * b)).max(0.0);
+        k_sigma * libm::sqrt(lam_max)
+    }
+
+    pub fn vpl_m(&self, k_sigma: f64) -> f64 {
+        k_sigma * libm::sqrt(self.cov[IDX_P + 2][IDX_P + 2].max(0.0))
+    }
+}
+
+/// Bounded frozen-bias shadow propagator (`L ≤ 15 s`, RFC-0001 §5.2 M3).
+/// Prevents slow carry-off spoof ramps from silently poisoning the live ESKF's biases.
+/// Compares **velocity** (`O(L)`) instead of cubic-drifting position (`O(L³)`).
+#[derive(Clone, Copy, Debug)]
+pub struct ShadowPropagator {
+    pub active: bool,
+    pub age_s: f64,
+    pub max_window_s: f64,
+    pub v: Vec3,
+    pub q_np: Quat,
+    b_a: Vec3,
+    b_g: Vec3,
+    lat_deg: f64,
+    vel_var_mps2: f64,
+}
+
+impl ShadowPropagator {
+    pub const fn new(max_window_s: f64) -> Self {
+        Self {
+            active: false,
+            age_s: 0.0,
+            max_window_s,
+            v: Vec3::ZERO,
+            q_np: Quat::IDENTITY,
+            b_a: Vec3::ZERO,
+            b_g: Vec3::ZERO,
+            lat_deg: 25.2,
+            vel_var_mps2: 1.0,
+        }
+    }
+
+    pub fn sync_from(&mut self, eskf: &FejEskf) {
+        self.active = true;
+        self.age_s = 0.0;
+        self.v = eskf.v;
+        self.q_np = eskf.q_np;
+        self.b_a = eskf.b_a + eskf.tco_ba;
+        self.b_g = eskf.b_g + eskf.tco_bg;
+        self.lat_deg = eskf.cfg.lat_deg;
+        self.vel_var_mps2 = (eskf.cov[IDX_V][IDX_V] + eskf.cov[IDX_V + 1][IDX_V + 1]) * 0.5 + 0.25;
+    }
+
+    pub fn propagate(&mut self, accel_m: Vec3, gyro_m: Vec3, dt: f64) {
+        if !self.active || !(dt > 0.0 && dt <= 0.5) {
+            return;
+        }
+        let f_hat = accel_m - self.b_a;
+        let omega_hat = gyro_m - self.b_g;
+        let g = somigliana_gravity(self.lat_deg, 0.0);
+        let a_n = self.q_np.to_mat3().mul_vec(f_hat) + Vec3::new(0.0, 0.0, -g);
+        self.v = self.v + a_n.scale(dt);
+        self.q_np = self.q_np.mul(Quat::exp(omega_hat.scale(dt))).normalize();
+        self.age_s += dt;
+        // Inflate shadow velocity variance honestly (incl. bias drift uncertainty)
+        self.vel_var_mps2 += 0.08 * dt + 0.005 * self.age_s * dt;
+    }
+
+    pub fn needs_refresh(&self) -> bool {
+        !self.active || self.age_s >= self.max_window_s
+    }
+
+    pub fn velocity_std_mps(&self) -> f64 {
+        libm::sqrt(self.vel_var_mps2.max(0.25))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::integrity::{ar1_vif, chi2_threshold, solution_separation_nested_3d, Chi2Alpha};
+
+    #[test]
+    fn nhc_jacobian_matches_finite_differences() {
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        eskf.initialize(
+            Vec3::new(10.0, -20.0, 5.0),
+            Vec3::new(14.5, 6.2, -0.4),
+            Quat::from_yaw(0.42).mul(Quat::exp(Vec3::new(0.05, -0.04, 0.0))),
+            Quat::exp(Vec3::new(0.12, -0.08, 0.25)),
+        );
+        eskf.b_g = Vec3::new(0.003, -0.002, 0.004);
+        let gyro = Vec3::new(0.04, -0.03, 0.28);
+        let (base, h) = eskf.nhc_residual_and_jacobian(gyro);
+        let eps = 1e-7;
+
+        let mut max_err = 0.0_f64;
+        for col in [IDX_V, IDX_V + 1, IDX_V + 2, IDX_THETA, IDX_THETA + 1, IDX_THETA + 2, IDX_BG, IDX_BG + 1, IDX_BG + 2, IDX_PHI_VP, IDX_PHI_VP + 1, IDX_PHI_VP + 2] {
+            let mut dx = [0.0; ERR_DIM];
+            dx[col] = eps;
+            let mut e_p = eskf.clone();
+            e_p.inject_error_state(&dx);
+            let (rp, _) = e_p.nhc_residual_and_jacobian(gyro);
+            dx[col] = -eps;
+            let mut e_m = eskf.clone();
+            e_m.inject_error_state(&dx);
+            let (rm, _) = e_m.nhc_residual_and_jacobian(gyro);
+            for row in 0..2 {
+                let fd = (rp[row] - rm[row]) / (2.0 * eps);
+                let err = (fd - h[row][col]).abs();
+                if err > max_err {
+                    max_err = err;
+                }
+            }
+        }
+        assert!(base[0].is_finite() && base[1].is_finite());
+        assert!(max_err < 1e-6, "H_NHC finite-diff max error too large: {max_err}");
+    }
+
+    #[test]
+    fn dubai_physics_constants_verified() {
+        let g_dubai = somigliana_gravity(25.2, 10.0);
+        assert!((g_dubai - 9.7897).abs() < 0.0005, "g_dubai={g_dubai}");
+        let h_isa = crate::math::baro_scale_height_m(15.0, 0.0, crate::math::G_STD);
+        let h_dxb = crate::math::baro_scale_height_m(45.0, 60.0, g_dubai);
+        assert!((h_isa - 8434.5).abs() < 5.0, "h_isa={h_isa}");
+        assert!((h_dxb - 9517.0).abs() < 40.0, "h_dxb={h_dxb}");
+        assert!((h_dxb / h_isa - 1.128).abs() < 0.01);
+        assert!((ar1_vif(0.8, 10) - 5.43).abs() < 0.05);
+        assert!((chi2_threshold(3, Chi2Alpha::P1e5) - 25.902).abs() < 0.01);
+        let d2 = solution_separation_nested_3d(
+            Vec3::new(0.0, 0.0, 0.0),
+            Mat3::IDENTITY.scale(2.0),
+            Vec3::new(4.0, 0.0, 0.0),
+            Mat3::IDENTITY.scale(4.0),
+            0.01,
+        )
+        .unwrap();
+        // P_B - P_A = 2*I -> d2 = 16 / 2 = 8.0 (NOT 16 / 6 = 2.67!)
+        assert!((d2 - 8.0).abs() < 1e-9, "d2={d2}");
+    }
+}

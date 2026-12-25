@@ -1,0 +1,13 @@
+//! `gekkzero-fusion` — Zero-allocation `#![no_std]` sensor-fusion orchestrator.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::all)]
+
+pub mod baro;
+pub mod calib;
+pub mod engine;
+pub mod reorder;
+
+pub use engine::{EngineConfig, GekkZeroEngine};
+pub use reorder::ReorderQueue;

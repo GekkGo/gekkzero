@@ -1,0 +1,13 @@
+[package]
+name = "gekkzero-anti-spoof"
+description = "GekkZero #![no_std] multi-layer GNSS anti-spoofing detectors and outage-aware Trust FSM."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+libm.workspace = true
+gekkzero-core.workspace = true

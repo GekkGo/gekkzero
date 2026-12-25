@@ -1,0 +1,14 @@
+[package]
+name = "gekkzero-fusion"
+description = "GekkZero #![no_std] zero-alloc fusion engine: reorder queue, virtual-temp baro, thermal bias spline, mount classifier & GekkZeroEngine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+libm.workspace = true
+gekkzero-core.workspace = true
+gekkzero-anti-spoof.workspace = true
