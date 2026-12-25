@@ -37,11 +37,23 @@ jobs:
         run: |
           cargo run --release -p gekkzero-graphc -- /tmp/ci_dubai.ggtile
           cargo build --release -p gekkzero-ffi
-          cc -std=c11 -Wall -Wextra -Wpedantic -Icrates/gekkzero-ffi/include -x c - -o /tmp/c_hdr_check <<'EOF'
+          cat <<'EOF' > /tmp/c_hdr_check.c
+          #include <string.h>
           #include "gekkzero.h"
-          int main(void) { return gekkzero_abi_version() == GEKKZERO_ABI_VERSION ? 0 : 1; }
+          int main(void) {
+            if (gekkzero_abi_version() != GEKKZERO_ABI_VERSION) return 1;
+            GekkZeroHandle *h = gekkzero_engine_create(GEKKZERO_TIER_RAW_GNSS);
+            if (!h) return 2;
+            GekkZeroPositionSolution sol;
+            memset(&sol, 0, sizeof(sol));
+            int rc = gekkzero_engine_flush(h, 1000000000ULL, &sol);
+            gekkzero_engine_destroy(h);
+            return rc == 0 ? 0 : 3;
+          }
           EOF
-          rm -f /tmp/ci_dubai.ggtile /tmp/c_hdr_check
+          cc -std=c11 -Wall -Wextra -Wpedantic -Icrates/gekkzero-ffi/include /tmp/c_hdr_check.c target/release/libgekkzero_ffi.a -lm -lpthread -ldl -o /tmp/c_hdr_check
+          /tmp/c_hdr_check
+          rm -f /tmp/ci_dubai.ggtile /tmp/c_hdr_check /tmp/c_hdr_check.c
       - name: Build no_std core & WASM demo target
         run: |
           cargo build --release --target wasm32-unknown-unknown -p gekkzero-wasm
