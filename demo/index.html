@@ -18,7 +18,8 @@
   </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- print + onload: a slow or blocked font server must not keep the page blank. -->
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
   <style>
     :root {
       color-scheme: light;
@@ -386,7 +387,9 @@
       border: 1px solid var(--line);
       border-radius: 18px;
       padding: 12px 14px;
+      margin: 0;
     }
+    .controls:disabled > * { opacity: 0.5; cursor: not-allowed; }
     .controls select, .controls button {
       font: inherit;
       font-size: 13px;
@@ -789,7 +792,7 @@
         <a href="#contribute">Contribute</a>
       </nav>
       <div class="top-actions">
-        <div class="status-pill"><span class="dot" id="wasmDot"></span><span id="wasmStatus">Loading WASM…</span></div>
+        <div class="status-pill"><span class="dot" id="wasmDot"></span><span id="wasmStatus">WASM</span></div>
         <button class="icon-btn" id="themeBtn" aria-label="Toggle color theme" title="Switch light / dark theme">◐</button>
         <a class="nav-cta" href="https://github.com/GekkGo/gekkzero" target="_blank" rel="noopener">GitHub ↗</a>
       </div>
@@ -880,7 +883,7 @@
       </div>
 
       <div class="sr-only" id="liveStatus" role="status"></div>
-      <div class="controls">
+      <fieldset class="controls" id="controls" aria-label="Sandbox controls" disabled>
         <select id="scenarioSelect" aria-label="Scenario">
           <option value="tunnel">Shindagha 60 s Tunnel Blackout</option>
           <option value="marina">Dubai Marina Multipath Canyon</option>
@@ -889,7 +892,7 @@
           <option value="jammer">Broadband RF Jammer</option>
           <option value="highway">Clean Sheikh Zayed Rd Cruise</option>
         </select>
-        <button id="playBtn" class="primary">Pause</button>
+        <button id="playBtn" class="primary">Play</button>
         <button id="resetBtn">Reset</button>
         <select id="speedSelect" aria-label="Speed">
           <option value="1">1×</option>
@@ -900,7 +903,7 @@
         <button id="injTeleport" aria-pressed="false">Inject +5 km Spoof</button>
         <button id="injRamp" aria-pressed="false">Toggle Frog-Boil</button>
         <button id="injDrop" aria-pressed="false">Drop Signal</button>
-      </div>
+      </fieldset>
       <p class="note" id="scenarioNote"></p>
 
       <div class="sandbox-grid">
@@ -914,13 +917,13 @@
               <span><i id="hplLegendDot" style="background:rgba(38,120,88,0.35);border:1px solid #267858"></i>HPL Ring<span id="hplHint" style="visibility:hidden"> (enlarged)</span></span>
             </div>
             <div class="hud-banner">
-              <span id="hudLeft">t = 0s · Dubai (25.20°N, 55.27°E)</span>
-              <span id="hudRight">Loop tick avg (incl. JS): — µs</span>
+              <span id="hudLeft">The sandbox is not available: it needs JavaScript.</span>
+              <span id="hudRight"></span>
             </div>
           </div>
           <div class="scrubber">
             <span class="mono" style="font-size:12px" id="timeLbl">0s</span>
-            <input id="scrub" type="range" min="0" max="110" value="0" step="1" aria-label="Timeline scrubber" />
+            <input id="scrub" type="range" min="0" max="110" value="0" step="1" aria-label="Timeline scrubber" disabled />
             <span class="mono" style="font-size:12px" id="durLbl">110s</span>
           </div>
         </div>
@@ -948,14 +951,14 @@
           <div class="bar-wrap">
             <div style="display:flex;justify-content:space-between;font-size:11px" class="mono">
               <span style="color:var(--muted)">SPOOF POSTERIOR</span>
-              <span id="scoreVal" style="font-weight:600">0.00</span>
+              <span id="scoreVal" style="font-weight:600">—</span>
             </div>
             <div class="bar-track"><div class="bar-fill" id="scoreFill"></div></div>
           </div>
 
           <div>
             <div class="state-label" style="margin-bottom:6px">Active Fault Flags (u64 bitmask)</div>
-            <div class="faults" id="faultsBox">None raised.</div>
+            <div class="faults" id="faultsBox">—</div>
           </div>
 
           <p class="note">
@@ -1236,6 +1239,32 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
   </footer>
 
   <script>
+    // Kept apart from the main script, and in old syntax, so that it also works in a browser
+    // that cannot parse the main script.
+    function sandboxFailed(reason) {
+      var text = "The sandbox is not available. " + reason;
+      document.getElementById("controls").disabled = true;
+      document.getElementById("scrub").disabled = true;
+      document.getElementById("wasmDot").style.background = "#dc2626";
+      document.getElementById("wasmStatus").textContent = "WASM error";
+      document.getElementById("stateVal").textContent = "Unavailable";
+      ["navVal", "errVal", "hplVal", "brgVal", "altVal", "scoreVal", "faultsBox"].forEach(function (id) {
+        document.getElementById(id).textContent = "—";
+      });
+      document.getElementById("stateNote").textContent = "";
+      document.getElementById("hudLeft").textContent = text;
+      document.getElementById("hudRight").textContent = "";
+      document.getElementById("liveStatus").textContent = text;
+    }
+    document.getElementById("hudLeft").textContent = "Loading the engine…";
+    document.getElementById("wasmStatus").textContent = "Loading WASM…";
+    window.addEventListener("error", function (e) {
+      // `error` is null for harmless notices such as "ResizeObserver loop".
+      if (!e.error) return;
+      sandboxFailed(e.error instanceof SyntaxError ? "This browser is too old for it." : "It stopped: " + e.error.message + ". Reload to start again.");
+    });
+  </script>
+  <script>
     const STATES = ["Uninit","Nominal","DegradedMultipath","JammedDenied","SuspectSpoof","ConfirmedSpoof","RecoveryAcquisition"];
     const MODES  = ["Initializing","GnssAided","DeadReckoningTunnel","DeadReckoningFree","MultiHypothesisFork","StationaryZupt"];
     const FAULTS = [
@@ -1401,7 +1430,6 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     }
 
     function restart() {
-      if (!wasm) return;
       initSim();
       showSecond(0);
       lastTickMs = 0;
@@ -1418,7 +1446,6 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     // An injection starts at the next second. Seconds already shown keep the inputs they ran
     // with; anything simulated after the displayed second is run again.
     function toggleInjection(key) {
-      if (!sim) return;
       if (atEnd()) {
         $("hudLeft").textContent = "Run finished: scrub back or replay to inject";
         announce($("hudLeft").textContent);
@@ -1520,7 +1547,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
 
     // Text first: its height decides how much of the map is free.
     function render() {
-      if (!sim) return;
+      if (!sim || $("controls").disabled) return; // not started, or failed
       showStatus();
       drawMap();
     }
@@ -1703,12 +1730,17 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     }
 
     async function boot() {
-      const resp = await fetch("./gekkzero_wasm.wasm");
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (typeof WebAssembly === "undefined") throw new Error("this browser has WebAssembly switched off.");
+      const resp = await fetch("./gekkzero_wasm.wasm").catch(() => {
+        throw new Error("the download failed. Check the connection and reload.");
+      });
+      if (resp.status === 404) throw new Error("its file is missing. Run ./demo/build.sh, then reload.");
+      if (!resp.ok) throw new Error(`the server answered HTTP ${resp.status}.`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {});
       wasm = instance.exports;
       document.getElementById("wasmStatus").textContent = `WASM · ${(bytes.byteLength / 1024).toFixed(1)} KiB`;
+      $("controls").disabled = $("scrub").disabled = false;
       restart();
       new ResizeObserver(() => requestAnimationFrame(render)).observe($("mapCanvas"));
     }
@@ -1723,7 +1755,6 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     $("scenarioSelect").onchange = restart;
     $("resetBtn").onclick = restart;
     $("playBtn").onclick = () => {
-      if (!sim) return;
       if (atEnd()) {
         playing = true;
         restart();
@@ -1735,7 +1766,6 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       syncControls();
     };
     $("scrub").oninput = (e) => {
-      if (!sim) return;
       playing = false;
       stopLoop();
       const queued = scrubTarget !== null;
@@ -1751,21 +1781,25 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       $(id).onclick = () => toggleInjection(key);
     }
     for (const btn of document.querySelectorAll(".copy-btn")) {
+      let timer = 0;
       btn.onclick = async () => {
-        const el = document.getElementById(btn.dataset.copy);
-        if (!el || !navigator.clipboard) return;
-        await navigator.clipboard.writeText(el.textContent);
-        const orig = btn.textContent;
-        btn.textContent = "Copied";
-        setTimeout(() => { btn.textContent = orig; }, 1400);
+        const el = $(btn.dataset.copy);
+        let label = "Copied";
+        try {
+          await navigator.clipboard.writeText(el.textContent);
+        } catch {
+          // Refused, or not a secure context: select the text so that the shortcut works.
+          getSelection().selectAllChildren(el);
+          label = "Selected, press Ctrl/⌘ C";
+        }
+        btn.textContent = label;
+        announce(label);
+        clearTimeout(timer);
+        timer = setTimeout(() => { btn.textContent = "Copy"; }, 2400);
       };
     }
 
-    boot().catch(err => {
-      document.getElementById("wasmDot").style.background = "#dc2626";
-      document.getElementById("wasmStatus").textContent = "WASM error";
-      document.getElementById("faultsBox").textContent = "WASM load failed: " + err.message;
-    });
+    boot().catch((err) => sandboxFailed(`The engine could not start: ${err.message}`));
   </script>
 </body>
 </html>
