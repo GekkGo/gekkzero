@@ -3,7 +3,6 @@
 //! multi-hypothesis HMM-Graph matcher (`K_max = 16`).
 //!
 //! Design invariant (RFC-0001 §6):
-//! - `s2rst` stays strictly inside the offline `std` compiler (`gekkzero-graphc`).
 //! - ODbL road graphs live in `.ggtile`; proprietary sidecars (`.ggmag`, `.ggbump`,
 //!   `.ggspoof`) remain physically separate archives joined only in RAM via geometry hash.
 
