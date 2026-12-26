@@ -8,8 +8,9 @@
 //!
 //! Only the history prunes, so a branch that looks wrong for a moment, because the matcher is a few
 //! metres ahead of the turn, survives until the evidence lasts. Once a second the tile is searched
-//! for a road that fits better than the best hypothesis. It enters at the pruning threshold and
-//! needs evidence of 10,000:1 to take over.
+//! for a road that fits better than the best hypothesis. It enters at the pruning threshold,
+//! replacing the weakest hypothesis when the pool is full, and needs evidence of 10,000:1 to take
+//! over.
 
 use crate::format::EdgeRecordV2;
 use crate::tile::TileView;
@@ -349,13 +350,24 @@ impl GraphMatcher {
         }
         if let Some(h) = best {
             let max_lw = self.max_log_w();
-            insert_or_merge(
-                &mut self.hyps,
-                Hypothesis {
-                    log_w: max_lw - PRUNE_NEG_LOG_LIK,
-                    ..h
-                },
-            );
+            let h = Hypothesis {
+                log_w: max_lw - PRUNE_NEG_LOG_LIK,
+                ..h
+            };
+            if self.hyps.iter().all(|o| o.active) {
+                let mut worst = 0;
+                for i in 1..K_MAX {
+                    if self.hyps[i].log_w < self.hyps[worst].log_w {
+                        worst = i;
+                    }
+                }
+                // Only evict a slot whose current fit is worse than the recovered road's.
+                if best_misfit < pose.misfit_of(tile, &self.hyps[worst]) {
+                    self.hyps[worst] = h;
+                }
+            } else {
+                insert_or_merge(&mut self.hyps, h);
+            }
         }
     }
 

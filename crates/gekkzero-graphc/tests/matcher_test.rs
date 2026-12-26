@@ -275,3 +275,25 @@ fn a_step_can_cross_many_short_edges() {
     let x = last.unwrap().pos_m[0];
     assert!((x - 316.0).abs() < 0.5, "x = {x}");
 }
+
+#[test]
+fn a_recovered_road_replaces_the_worst_slot_when_the_pool_is_full() {
+    // 20 parallel candidates near the first pose fill all 16 slots; the true road at y = 30 is
+    // outside the kept set because it fits worse at seed time.
+    let ys: Vec<f64> = (0..20).map(|i| 0.2 * f64::from(i)).chain([30.0]).collect();
+    let mut nodes = Vec::new();
+    for &y in &ys {
+        nodes.push([-1600.0, y]);
+        nodes.push([1600.0, y]);
+    }
+    let roads: Vec<(u16, u16, &[[f64; 2]])> = (0..ys.len() as u16)
+        .map(|i| (2 * i, 2 * i + 1, &[][..]))
+        .collect();
+    let mut d = Drive::new(&nodes, &roads);
+    d.step([-1500.0, 0.0], 0.0, 20.0, 0.1).unwrap();
+    let mut last = None;
+    for k in 1..=150 {
+        last = d.step([-1500.0 + 2.0 * f64::from(k), 30.0], 0.0, 20.0, 0.1);
+    }
+    assert_eq!(last.unwrap().edge_id, 20);
+}
