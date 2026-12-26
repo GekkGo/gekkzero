@@ -3,7 +3,7 @@
 All notable changes to **GekkZero** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project intends to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting at `1.0.0`.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-26
 
 ### Added
 - `gekkzero-graph` Tier 3 `#![no_std]` HMM-Graph matcher (`GraphMatcher`, `K_max = 16`, overshoot carry, U-turn filter allowing 3-node loops, `cos(grade)` scaling, edge-marginal fork entropy).

@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85.0"
 license = "Apache-2.0 OR MIT"
@@ -31,11 +31,11 @@ rtrb = "0.4.1"
 mcap = "0.26.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
-gekkzero-core = { path = "crates/gekkzero-core", version = "0.1.0" }
-gekkzero-anti-spoof = { path = "crates/gekkzero-anti-spoof", version = "0.1.0" }
-gekkzero-graph = { path = "crates/gekkzero-graph", version = "0.1.0" }
-gekkzero-fusion = { path = "crates/gekkzero-fusion", version = "0.1.0" }
-gekkzero-replay = { path = "crates/gekkzero-replay", version = "0.1.0" }
+gekkzero-core = { path = "crates/gekkzero-core", version = "0.2.0" }
+gekkzero-anti-spoof = { path = "crates/gekkzero-anti-spoof", version = "0.2.0" }
+gekkzero-graph = { path = "crates/gekkzero-graph", version = "0.2.0" }
+gekkzero-fusion = { path = "crates/gekkzero-fusion", version = "0.2.0" }
+gekkzero-replay = { path = "crates/gekkzero-replay", version = "0.2.0" }
 
 [profile.release]
 lto = "fat"
