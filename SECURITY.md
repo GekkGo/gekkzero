@@ -10,7 +10,7 @@
 
 Please **do not** open a public GitHub issue for suspected security vulnerabilities (including memory-safety bugs in `gekkzero-ffi` / `gekkzero-wasm`, untrusted archive/MCAP DoS issues, or cryptographic/spoof-bypass findings).
 
-Instead, use **GitHub Private Vulnerability Reporting** (`Security → Advisories → Report a vulnerability`) or email **gekkgoinc@gmail.com** with:
+Instead, use **GitHub Private Vulnerability Reporting** (`Security → Advisories → Report a vulnerability`) or email **dev@gekkgo.com** with:
 
 - Affected crate, commit SHA, and target (`x86_64`, `aarch64`, `wasm32`)
 - Minimal reproduction trace, `.ggtile`, `.mcap`, or C/Rust harness

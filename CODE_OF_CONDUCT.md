@@ -30,7 +30,7 @@ Project maintainers are responsible for clarifying and enforcing our standards o
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainers via **gekkgoinc@gmail.com**. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project maintainers via **dev@gekkgo.com**. All complaints will be reviewed and investigated promptly and fairly.
 
 ## Attribution
 
