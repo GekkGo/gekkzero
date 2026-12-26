@@ -2611,6 +2611,38 @@ mod tests {
         assert!(trip.eng.eskf.heading_known);
     }
 
+    /// The app was asleep, the car drove on, stopped, or came back.
+    #[test]
+    fn waking_up_after_a_long_sleep_is_not_an_attack() {
+        for (asleep_s, moved) in [
+            (600, Vec3::new(5_000.0, 3_000.0, 0.0)),
+            (3_600, Vec3::new(20_000.0, -30_000.0, 0.0)),
+            (3_600, Vec3::ZERO),
+            (14_400, Vec3::new(-150_000.0, 100_000.0, 0.0)),
+        ] {
+            let mut trip = Trip::new(12.0);
+            for accel in [0.0, -1.5, 0.0, 1.5, 0.0] {
+                trip.drive(6.0, accel, |_| {});
+            }
+            trip.k += asleep_s * 100;
+            trip.position = trip.position + moved;
+            trip.yaw += 2.0;
+            for (accel, turn_rate) in [(1.5, 0.0), (0.0, 0.2), (-1.5, 0.0), (0.0, -0.2)] {
+                trip.turn_rate = turn_rate;
+                trip.drive(5.0, accel, |sol| {
+                    let accused = matches!(
+                        sol.integrity,
+                        IntegrityState::SuspectSpoof | IntegrityState::ConfirmedSpoof
+                    );
+                    assert!(!accused, "{asleep_s}: {sol:?}");
+                });
+            }
+            assert_nominal(trip.eng.last_solution());
+            let error = trip.horizontal_error();
+            assert!(error < 5.0, "{asleep_s}: {error}");
+        }
+    }
+
     #[test]
     fn a_new_receiver_gain_is_not_an_attack() {
         for step_db in [-1.6, -2.0, -4.0] {
