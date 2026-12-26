@@ -15,6 +15,10 @@ const LEAVE_GAIN: f64 = 0.15;
 /// tilt the car.
 const GAIN_FADE_S: f64 = 5.0;
 const REFERENCE_FOLLOW_S: f64 = 10.0;
+/// For so long (s) after a rest, a specific force further from the resting one (m/s²) is an even
+/// pull-away, whatever the filter makes of it. Beyond the larger limit the phone was moved.
+const PULL_AWAY_S: f64 = 15.0;
+const PULL_AWAY_MPS2: [f64; 2] = [0.15, 2.0];
 /// A GNSS speed (m/s) that agrees with a rest, and for how long it must agree to prove it.
 const AGREEING_SPEED: f64 = 0.3;
 const PROOF_S: f64 = 2.0;
@@ -31,6 +35,8 @@ pub struct RestDetector {
     /// Since when GNSS agrees.
     agreed_ns: Option<u64>,
     proven: bool,
+    /// End of the last rest and the mean specific force during it.
+    left: Option<(u64, Vec3)>,
 }
 
 /// What a GNSS speed means for a rest.
@@ -58,7 +64,34 @@ impl RestDetector {
             gain: Vec3::ZERO,
             agreed_ns: None,
             proven: false,
+            left: None,
         }
+    }
+
+    /// Start over, but remember a rest.
+    fn restart(&mut self, mono_ns: u64) {
+        // Shorter ones may be the last jolt of a stop.
+        let rested = self
+            .since_ns
+            .is_some_and(|since| mono_ns.saturating_sub(since) as f64 * 1e-9 >= MIN_DISPUTE_S);
+        let left = if rested {
+            Some((mono_ns, self.reference))
+        } else {
+            self.left
+        };
+        *self = Self {
+            left,
+            ..Self::new()
+        };
+    }
+
+    fn pulls_away(&self, mono_ns: u64) -> bool {
+        let Some((left_ns, resting)) = self.left else {
+            return false;
+        };
+        let [min, max] = PULL_AWAY_MPS2;
+        mono_ns.saturating_sub(left_ns) as f64 * 1e-9 < PULL_AWAY_S
+            && (min..max).contains(&(self.reference - resting).norm())
     }
 
     /// Feed one IMU sample: whether vibration and rotation are low enough for a standing car,
@@ -72,7 +105,7 @@ impl RestDetector {
         motion: &HorizontalMotion,
     ) {
         if !quiet || dt_s <= 0.0 {
-            *self = Self::new();
+            self.restart(mono_ns);
             return;
         }
         self.steady_s += dt_s;
@@ -82,10 +115,13 @@ impl RestDetector {
         let deviation = accel - self.reference;
         self.gain = self.gain.scale(1.0 - (dt_s / GAIN_FADE_S).min(1.0)) + deviation.scale(dt_s);
         if self.gain.norm() > LEAVE_GAIN {
-            *self = Self::new();
+            self.restart(mono_ns);
             return;
         }
-        if self.since_ns.is_none() && self.steady_s >= required_s(motion) {
+        if self.since_ns.is_none()
+            && self.steady_s >= required_s(motion)
+            && !self.pulls_away(mono_ns)
+        {
             self.since_ns = Some(mono_ns);
         }
     }

@@ -2628,6 +2628,30 @@ mod tests {
         }
     }
 
+    /// Trains, loaded trucks and careful drivers gain speed so evenly that it feels like a rest on
+    /// a slope.
+    #[test]
+    fn an_even_pull_away_is_not_another_rest() {
+        for accel in [0.3, 0.35, 0.4, 0.5, 0.6] {
+            let mut trip = Trip::new(0.0);
+            trip.velocity_noise = 0.3;
+            trip.drive(40.0, 0.0, |_| {});
+            assert!(trip.eng.rest.is_resting(), "{accel}");
+            let mut elapsed_s = 0.0;
+            trip.drive(12.0 / accel, accel, |sol| {
+                elapsed_s += 0.01;
+                assert_eq!(
+                    sol.integrity,
+                    IntegrityState::Nominal,
+                    "{accel}: {elapsed_s}"
+                );
+                let rolling = elapsed_s * accel > 1.2;
+                let rests = sol.nav_mode == NavMode::StationaryZupt;
+                assert!(!(rolling && rests), "{accel}: {elapsed_s}");
+            });
+        }
+    }
+
     /// The level taken from the first fix is wrong by the whole acceleration. Fixes level the phone
     /// and find its heading at the same time, and must not take off the same error twice.
     #[test]
