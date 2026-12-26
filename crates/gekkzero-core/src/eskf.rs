@@ -113,6 +113,8 @@ const DIP_STD_PER_MPS2: f64 = 0.015;
 /// Turn rate (rad/s) and tilt change (rad/√s) a road vehicle may undergo unobserved, 1σ.
 const COAST_YAW_RATE: f64 = 0.3;
 const COAST_TILT_RW: f64 = 0.03;
+/// Noise (m) of the barometer itself. What it is wrong by on top lasts, and `std_m` allows for it.
+const BARO_NOISE_M: f64 = 0.3;
 
 /// 26-Nominal / 24-Error-DoF FEJ-ESKF (zero heap allocation).
 #[derive(Clone, Debug)]
@@ -892,6 +894,14 @@ impl FejEskf {
         h[0][IDX_P + 2] = 1.0;
         h[0][IDX_BP] = -m_per_pa;
         let nu = [(z_ref_m + rel_h_baro_m) - (self.p.z - m_per_pa * self.b_p)];
+        let (z, b) = (IDX_P + 2, IDX_BP);
+        let expected_var = self.cov[z][z]
+            + m_per_pa * (m_per_pa * self.cov[b][b] - self.cov[z][b] - self.cov[b][z]);
+        if nu[0] * nu[0] > 9.0 * (expected_var + BARO_NOISE_M * BARO_NOISE_M) {
+            // The car would have had to jump: it was the pressure in the cabin.
+            let step_pa = nu[0] / m_per_pa;
+            self.cov[b][b] += step_pa * step_pa;
+        }
         let r = [[std_m * std_m]];
         self.update_linear::<1>(&h, &nu, &r, nis_gate)
     }

@@ -1848,6 +1848,30 @@ mod tests {
         assert_nominal(eng.last_solution());
     }
 
+    /// Fans and windows may change the pressure in the car too gently for `BaroTracker` to blank it.
+    #[test]
+    fn swings_of_the_cabin_pressure_are_not_hills() {
+        let mut trip = Trip::new(12.0);
+        for k in 0..1_200u64 {
+            let s = k as f64 * 0.1;
+            // From 30 s on 8 m within 3 s, every 10 s
+            let up = ((s - 30.0).max(0.0) % 20.0 / 3.0).min(1.0);
+            let down = (((s - 30.0).max(0.0) % 20.0 - 10.0) / 3.0).clamp(0.0, 1.0);
+            let t = T0 + trip.k * TICK;
+            let swing = baro_at(t, 8.0 * (up - down));
+            trip.eng.push_event(SensorEvent::Baro(swing));
+            let accel = [0.0, 1.0, 0.0, -1.0][(k / 50 % 4) as usize];
+            trip.drive(0.1, accel, |sol| {
+                if s < 10.0 {
+                    return;
+                }
+                assert_eq!(sol.integrity, IntegrityState::Nominal, "{s}: {sol:?}");
+                let error = (sol.alt_ellipsoid_m + 17.2).abs();
+                assert!(error < 3.0, "{s}: {error}");
+            });
+        }
+    }
+
     /// Opening a window mid-climb shifts the pressure, not the car.
     #[test]
     fn a_pressure_step_does_not_move_the_car() {
