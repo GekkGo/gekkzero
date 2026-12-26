@@ -160,6 +160,7 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
     let mut v = Vec3::new(speed0 * libm::cos(yaw), speed0 * libm::sin(yaw), 0.0);
     let mut prev_v = v;
     let mut prev_yaw = yaw;
+    let mut prev_pitch = 0.0_f64;
 
     // Slight realistic MEMS biases
     let true_ba = Vec3::new(0.03, -0.02, 0.01);
@@ -208,12 +209,16 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
             prev_v = v;
             prev_yaw = yaw;
 
-            // Rigid windshield phone aligned with vehicle FLU frame
-            let q_np = Quat::from_yaw(yaw);
-            let r_np = q_np.to_mat3();
+            // Rigid windshield phone aligned with vehicle FLU frame, so it pitches with the road.
+            let pitch = libm::atan2(v.z, speed);
+            let d_pitch = (pitch - prev_pitch) / dt;
+            prev_pitch = pitch;
+            let tilt = Quat::exp(Vec3::new(0.0, -pitch, 0.0));
+            let r_np = Quat::from_yaw(yaw).mul(tilt).to_mat3();
             // f^P = R_NPᵀ * (a_world - g_n)
             let f_true = r_np.transpose().mul_vec(a_world - g_n);
-            let g_true = Vec3::new(0.0, 0.0, d_yaw);
+            let turn = tilt.conj().to_mat3().mul_vec(Vec3::new(0.0, 0.0, d_yaw));
+            let g_true = turn - Vec3::new(0.0, d_pitch, 0.0);
             (f_true, g_true)
         };
 
