@@ -423,7 +423,7 @@ impl GekkZeroEngine {
             self.eskf.update_zaru(self.motion_cue.smooth_gyro(), 0.0015);
             if !self.eskf.heading_known {
                 let felt = self.eskf.level_accel(self.motion_cue.smooth_accel());
-                self.eskf.update_level(felt, 0.1);
+                self.update_level(felt, 0.1);
             }
             if self.fsm.state == IntegrityState::Nominal && s.die_temp_c.is_finite() {
                 // Store TOTAL bias (`b + tco`), never residual `b` alone (fixes Audit #2)!
@@ -538,8 +538,15 @@ impl GekkZeroEngine {
         let change = self.history.in_last_second(gain.mono_ns)
             - self.history.in_last_second(last_gain.mono_ns);
         let real_std = (noise + self.velocity_delay.rms() * change.norm()) / dt;
-        self.eskf
-            .update_level([excess.x, excess.y], real + real_std);
+        self.update_level([excess.x, excess.y], real + real_std);
+    }
+
+    fn update_level(&mut self, accel: [f64; 2], std_mps2: f64) {
+        let felt = self.motion_cue.smooth_accel();
+        let [x0, y0] = self.eskf.level_accel(felt);
+        self.eskf.update_level(accel, std_mps2);
+        let [x1, y1] = self.eskf.level_accel(felt);
+        self.aligner.relevel([x1 - x0, y1 - y0]);
     }
 
     /// Without GNSS and heading, only their habits tell which way is up: cars do not speed up, brake
@@ -558,8 +565,7 @@ impl GekkZeroEngine {
         };
         let felt = (now.velocity - last.velocity).scale(1.0 / dt);
         let bend = self.turn_rate() * libm::hypot(self.eskf.v.x, self.eskf.v.y);
-        self.eskf
-            .update_level([felt.x, felt.y], HABITUAL_ACCEL_MPS2 + bend.abs());
+        self.update_level([felt.x, felt.y], HABITUAL_ACCEL_MPS2 + bend.abs());
     }
 
     /// Compare the speed changes GNSS reports with those the car felt, to find the lag.
@@ -610,7 +616,6 @@ impl GekkZeroEngine {
             let std = (0.4 * g.h_acc_m.max(2.0) as f64 / dt).max(0.5);
             ((fix_enu - p0).scale(1.0 / dt), std, mean, Vec3::ZERO)
         };
-        self.level(velocity, std, gain);
         self.aligner.observe(
             velocity,
             std,
@@ -619,6 +624,7 @@ impl GekkZeroEngine {
             self.eskf.accel_std_mps2(),
             self.eskf.turn_rate_std(),
         );
+        self.level(velocity, std, gain);
         if let Some(found) = self.aligner.solution() {
             self.eskf
                 .align_heading(found.yaw, found.tilt_accel, found.cov);
@@ -2619,6 +2625,29 @@ mod tests {
             assert!(trip.mount_error() < 0.05, "{}", trip.mount_error());
             assert!(trip.heading_error() < 0.05, "{}", trip.heading_error());
             trip.drive(30.0, 0.0, assert_nominal);
+        }
+    }
+
+    /// The level taken from the first fix is wrong by the whole acceleration. Fixes level the phone
+    /// and find its heading at the same time, and must not take off the same error twice.
+    #[test]
+    fn a_first_fix_while_gaining_speed_does_not_spoil_the_level() {
+        for seconds in [3.0, 4.0, 5.0] {
+            let mut trip = Trip::new(3.0);
+            trip.velocity_noise = 0.2;
+            trip.drive(seconds, 2.0, |_| {});
+            let mut worst = 0.0_f64;
+            for _ in 0..2_000 {
+                trip.drive(0.01, 0.0, |sol| {
+                    assert_eq!(sol.integrity, IntegrityState::Nominal, "{seconds}: {sol:?}");
+                });
+                let eskf = &trip.eng.eskf;
+                if eskf.heading_known {
+                    let [x, y] = eskf.level_accel(trip.eng.motion_cue.smooth_accel());
+                    worst = worst.max(libm::hypot(x, y) / eskf.accel_std_mps2());
+                }
+            }
+            assert!(worst > 0.0 && worst < 2.0, "{seconds}: {worst}");
         }
     }
 }

@@ -147,6 +147,22 @@ impl HeadingAligner {
         }
     }
 
+    /// The frame of `gain` has been levelled anew: it now shows `change` (m/s²) more acceleration.
+    pub fn relevel(&mut self, change: [f64; 2]) {
+        let [x, y] = change;
+        // `Rz(ψ) change` moves from the levelling error to what is felt.
+        for (axis, by) in [[-x, y], [-y, -x]].into_iter().enumerate() {
+            let i = BIAS + axis;
+            self.x[i] += by[0] * self.x[COS] + by[1] * self.x[SIN];
+            for j in 0..DIM {
+                self.p[i][j] += by[0] * self.p[COS][j] + by[1] * self.p[SIN][j];
+            }
+            for row in &mut self.p {
+                row[i] += by[0] * row[COS] + by[1] * row[SIN];
+            }
+        }
+    }
+
     /// `aᵀ P b`
     fn covariance(&self, a: &[f64; DIM], b: &[f64; DIM]) -> f64 {
         dot(a, &self.p.map(|row| dot(&row, b)))
