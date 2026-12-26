@@ -1160,8 +1160,8 @@ impl FejEskf {
         self.std_along_up(IDX_BG)
     }
 
-    /// 1σ of the rotation of `q_np` about ENU Up.
-    fn phone_yaw_std(&self) -> f64 {
+    /// 1σ (rad) of the rotation of `q_np` about ENU Up, whatever the mounting.
+    pub fn phone_yaw_std(&self) -> f64 {
         self.std_along_up(IDX_THETA)
     }
 

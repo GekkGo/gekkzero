@@ -45,8 +45,17 @@ const HABIT_WINDOW_S: f64 = 4.0;
 const HABITUAL_ACCEL_MPS2: f64 = 1.5;
 /// GNSS speed (m/s) that a standing car may show.
 const MAX_SPEED_ERROR_AT_REST: f64 = 0.8;
-/// Phone sensors cannot tell for longer than this that GNSS is wrong.
+/// GNSS that has been trusted for so long gave dead reckoning a sound start. Before that, the first
+/// fixes may have been the wrong ones, and what contradicts them gets a chance after a while.
+const PROOF_NS: u64 = 30_000_000_000;
 const MAX_REJECTION_NS: u64 = 300_000_000_000;
+/// What it takes to blame the heading instead of a rejected signal: the motion must show for so long
+/// that it is wrong by at least so much (rad), and know that to this accuracy (rad, 1σ).
+const MIN_REFUTATION_NS: u64 = 10_000_000_000;
+const MIN_HEADING_ERROR: f64 = 0.1;
+const MAX_REFUTATION_STD: f64 = 0.1;
+/// The course of a true signal follows the turns of the phone to within this angle (rad).
+const MAX_TURN_ERROR: f64 = 0.35;
 /// After a longer pause than this GNSS has not been contradicted all along, but absent.
 const MAX_FIX_PAUSE_NS: u64 = 10_000_000_000;
 /// No vehicle on the ground moves faster (m/s).
@@ -131,6 +140,12 @@ pub struct GekkZeroEngine {
     common_error: [f64; 2],
     /// Since when GNSS has been arriving without being trusted.
     rejected_since_ns: Option<u64>,
+    /// For how long it has been trusted since the last start.
+    trusted_ns: u64,
+    /// Since when the rejected signal has been showing that the heading is wrong.
+    refuted_since_ns: Option<u64>,
+    /// Course of the rejected signal, relative to the heading.
+    rejected_course: Option<f64>,
     /// `(mono_ns, utc_ns)` of the last trusted fix.
     utc_anchor: Option<(u64, u64)>,
     last_gyro: Vec3,
@@ -180,6 +195,9 @@ impl GekkZeroEngine {
             velocity_delay: VelocityDelay::new(),
             common_error: [0.0; 2],
             rejected_since_ns: None,
+            trusted_ns: 0,
+            refuted_since_ns: None,
+            rejected_course: None,
             utc_anchor: None,
             last_gyro: Vec3::ZERO,
             last_accel: Vec3::new(0.0, 0.0, 9.7897),
@@ -595,11 +613,17 @@ impl GekkZeroEngine {
             .observe(missing, 2.0 * std * std + tilt * tilt, change);
     }
 
-    /// Compare the speed changes GNSS reports with those the phone felt, to find its heading.
-    fn find_heading(&mut self, g: &GnssFix, fix_enu: Vec3) {
-        let Some(gain) = self.history.at(g.mono_ns) else {
-            return;
-        };
+    fn compare_motion_anew(&mut self) {
+        self.aligner = HeadingAligner::new();
+        self.last_fix = None;
+        self.refuted_since_ns = None;
+        self.rejected_course = None;
+    }
+
+    /// Compare the speed changes GNSS reports with those the phone felt. Returns the velocity, its 1σ
+    /// and the gain at that instant.
+    fn compare_motion(&mut self, g: &GnssFix, fix_enu: Vec3) -> Option<(Vec3, f64, Gain)> {
+        let gain = self.history.at(g.mono_ns)?;
         let (velocity, std, gain, accel) = if g.has_velocity {
             let v = Vec3::new(
                 g.vel_enu_mps[0] as f64,
@@ -610,9 +634,7 @@ impl GekkZeroEngine {
             (v, std, gain, self.history.in_last_second(g.mono_ns))
         } else {
             // Between two fixes the errors of the position mostly cancel.
-            let Some((p0, gain0, dt)) = since_last(&mut self.last_fix, fix_enu, gain, 0.8) else {
-                return;
-            };
+            let (p0, gain0, dt) = since_last(&mut self.last_fix, fix_enu, gain, 0.8)?;
             let mean = Gain {
                 mono_ns: gain0.mono_ns + (gain.mono_ns - gain0.mono_ns) / 2,
                 velocity: (gain.integral - gain0.integral).scale(1.0 / dt),
@@ -629,6 +651,13 @@ impl GekkZeroEngine {
             self.eskf.accel_std_mps2(),
             self.eskf.turn_rate_std(),
         );
+        Some((velocity, std, gain))
+    }
+
+    fn find_heading(&mut self, g: &GnssFix, fix_enu: Vec3) {
+        let Some((velocity, std, gain)) = self.compare_motion(g, fix_enu) else {
+            return;
+        };
         self.level(velocity, std, gain);
         if let Some(found) = self.aligner.solution() {
             self.eskf
@@ -640,6 +669,34 @@ impl GekkZeroEngine {
             self.restart_history();
             self.shadow.active = false;
         }
+    }
+
+    /// A rejected signal that turns and gains speed whenever the phone does, but in another direction,
+    /// only contradicts a wrong heading.
+    fn doubt_heading(&mut self, g: &GnssFix, fix_enu: Vec3) {
+        if !self.eskf.heading_known {
+            return;
+        }
+        let Some((velocity, _, _)) = self.compare_motion(g, fix_enu) else {
+            return;
+        };
+        if libm::hypot(velocity.x, velocity.y) > MIN_COURSE_SPEED {
+            let course = libm::atan2(velocity.y, velocity.x) - self.eskf.vehicle_yaw();
+            let before = *self.rejected_course.get_or_insert(course);
+            if wrap_pi(course - before).abs() > MAX_TURN_ERROR {
+                self.compare_motion_anew();
+            }
+        }
+        let refuted = self.aligner.solution().is_some_and(|found| {
+            let own_std = libm::sqrt(found.cov.0[2][2]);
+            let std = libm::hypot(own_std, self.eskf.phone_yaw_std());
+            own_std < MAX_REFUTATION_STD && found.yaw.abs() > MIN_HEADING_ERROR.max(4.0 * std)
+        });
+        self.refuted_since_ns = if refuted {
+            self.refuted_since_ns.or(Some(g.mono_ns))
+        } else {
+            None
+        };
     }
 
     /// Turn rate about Up (rad/s).
@@ -831,7 +888,9 @@ impl GekkZeroEngine {
         if g.mono_ns.saturating_sub(self.last_gnss_ns) > MAX_FIX_PAUSE_NS {
             self.rejected_since_ns = None;
         }
-        if self.is_lost(epoch_ns) {
+        let vetoed =
+            g.is_mock_or_simulated || self.pending_raw_ev.is_some_and(|(_, ev)| ev.hard_veto);
+        if self.is_lost(epoch_ns) && !vetoed {
             self.start_at(g, epoch_ns);
             // Nor is this signal proven: say so until it has served its time.
             self.eskf
@@ -1088,7 +1147,10 @@ impl GekkZeroEngine {
 
         match action.state {
             IntegrityState::Nominal | IntegrityState::DegradedMultipath => {
-                self.rejected_since_ns = None;
+                if self.rejected_since_ns.take().is_some() {
+                    self.compare_motion_anew();
+                }
+                self.trusted_ns += (since_last_s.min(1.0) * 1e9) as u64;
                 if self.eskf.heading_known {
                     self.learn_delay(g);
                 } else {
@@ -1097,8 +1159,11 @@ impl GekkZeroEngine {
                 self.use_course();
             }
             _ => {
-                self.rejected_since_ns.get_or_insert(epoch_ns);
-                self.aligner = HeadingAligner::new();
+                if self.rejected_since_ns.is_none() {
+                    self.rejected_since_ns = Some(epoch_ns);
+                    self.compare_motion_anew();
+                }
+                self.doubt_heading(g, fix_enu);
             }
         }
 
@@ -1176,20 +1241,26 @@ impl GekkZeroEngine {
         self.common_error = common_error(g);
         self.state_ns = epoch_ns;
         self.last_gnss_ns = g.mono_ns;
+        self.trusted_ns = 0;
+        self.refuted_since_ns = None;
         self.restart_history();
         self.use_course();
         self.anchor_baro(epoch_ns);
         self.sync_shadows();
     }
 
-    /// Whether dead reckoning is too old or too far off to contradict GNSS any longer.
+    /// Whether dead reckoning is more likely to be wrong than the signal it contradicts. Patience alone
+    /// proves nothing: a false signal may last for hours.
     fn is_lost(&self, epoch_ns: u64) -> bool {
         let Some(since) = self.rejected_since_ns else {
             return false;
         };
+        let lasts = |since: u64, limit: u64| epoch_ns.saturating_sub(since) > limit;
         let speed = libm::hypot(self.eskf.v.x, self.eskf.v.y);
         let flies = (self.context_flags & context_flags::AIRBORNE_CABIN) != 0;
-        epoch_ns.saturating_sub(since) > MAX_REJECTION_NS || (speed > MAX_SPEED && !flies)
+        (self.trusted_ns < PROOF_NS && lasts(since, MAX_REJECTION_NS))
+            || (self.refuted_since_ns).is_some_and(|since| lasts(since, MIN_REFUTATION_NS))
+            || (speed > MAX_SPEED && !flies)
     }
 
     fn forget_recovery(&mut self) {
@@ -2282,9 +2353,9 @@ mod tests {
     /// Wrong headings used to end in an accusation for good, with a car at 1000 m/s.
     #[test]
     fn a_wrong_heading_is_overcome() {
-        for error in [1.0, 2.0, 3.0] {
+        for error in [0.3, 1.0, 2.0, 3.0] {
             let mut trip = Trip::new(15.0);
-            for accel in [0.0, -2.0, 0.0, 2.0, 0.0] {
+            for accel in [0.0, -2.0, 0.0, 2.0, 0.0, 0.0, 0.0] {
                 trip.drive(6.0, accel, |_| {});
             }
             assert!(trip.heading_error() < 0.05, "{}", trip.heading_error());
@@ -2298,10 +2369,63 @@ mod tests {
                     longest = longest.max(accused);
                 });
             }
-            assert!(longest > 0 && longest < 25_000, "{longest}");
+            assert!(longest > 0 && longest < 8_000, "{error}: {longest}");
             assert_nominal(trip.eng.last_solution());
             assert!(trip.heading_error() < 0.05, "{}", trip.heading_error());
             assert!(trip.horizontal_error() < 3.0, "{}", trip.horizontal_error());
+        }
+    }
+
+    /// False signals last for hours in some regions.
+    #[test]
+    fn patience_does_not_turn_a_false_signal_into_a_true_one() {
+        for moving in [0.0, 1.0] {
+            let mut trip = Trip::new(15.0 * moving);
+            let drive = |trip: &mut Trip, rounds: usize| {
+                let mut trusted = 0;
+                for (accel, turn_rate) in
+                    [(-1.5, 0.0), (0.0, 0.2), (1.5, 0.0), (0.0, 0.0)].repeat(rounds)
+                {
+                    trip.turn_rate = turn_rate * moving;
+                    trip.drive(7.0, accel * moving, |sol| {
+                        trusted += u32::from(sol.integrity == IntegrityState::Nominal);
+                    });
+                }
+                trusted
+            };
+            drive(&mut trip, 2);
+            assert_nominal(trip.eng.last_solution());
+            trip.position_error = Vec3::new(4_000.0, -3_000.0, 0.0);
+            let trusted = drive(&mut trip, 25);
+            assert!(trusted < 100, "{trusted}");
+            trip.position_error = Vec3::ZERO;
+            drive(&mut trip, 5);
+            assert_nominal(trip.eng.last_solution());
+            assert!(trip.horizontal_error() < 3.0, "{}", trip.horizontal_error());
+        }
+    }
+
+    /// Played back later, a drive may speed up where the car brakes, as if the heading were wrong by
+    /// half a turn. But it does not turn where the car turns.
+    #[test]
+    fn a_recorded_signal_does_not_refute_the_heading() {
+        let mut trip = Trip::new(15.0);
+        let mut recorded = [(Vec3::ZERO, Vec3::ZERO); 14];
+        for s in 0..400 {
+            let (accel, turn_rate) = [(-1.5, 0.0), (0.0, 0.2), (1.5, 0.0), (0.0, 0.0)][s / 7 % 4];
+            trip.turn_rate = turn_rate;
+            let now = (trip.position, trip.velocity(trip.speed));
+            let (position, velocity) = core::mem::replace(&mut recorded[s % 14], now);
+            if s >= 56 {
+                trip.gnss = false;
+                let mut fix = east_fix(T0 + trip.k * TICK, 0.0);
+                (fix.lat_deg, fix.lon_deg, _) = test_origin().enu_to_lla(position);
+                fix.vel_enu_mps = [velocity.x as f32, velocity.y as f32, 0.0];
+                trip.eng.push_event(SensorEvent::Gnss(fix));
+            }
+            trip.drive(1.0, accel, |_| {});
+            let trusted = trip.eng.last_solution().integrity == IntegrityState::Nominal;
+            assert!(!trusted || s < 60, "{s}");
         }
     }
 
@@ -2321,6 +2445,20 @@ mod tests {
         }
         assert!(trusted_s > 0);
         assert!(trip.horizontal_error() < 3.0, "{}", trip.horizontal_error());
+    }
+
+    #[test]
+    fn dead_reckoning_never_starts_at_a_mock_location() {
+        let mut trip = Trip::new(0.0);
+        trip.drive(20.0, 0.0, |_| {});
+        trip.gnss = false;
+        for _ in 0..320 {
+            let mut fix = east_fix(T0 + trip.k * TICK, 3_000.0);
+            fix.is_mock_or_simulated = true;
+            trip.eng.push_event(SensorEvent::Gnss(fix));
+            trip.drive(1.0, 0.0, |_| {});
+        }
+        assert!(trip.horizontal_error() < 5.0, "{}", trip.horizontal_error());
     }
 
     /// The last fix before a tunnel is often a jammed one.
