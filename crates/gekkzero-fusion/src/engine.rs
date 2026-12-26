@@ -433,7 +433,7 @@ impl GekkZeroEngine {
                     self.eskf.b_g + self.eskf.tco_bg,
                 );
             }
-        } else if constrain && !handled {
+        } else if constrain && !handled && !self.is_carried() {
             self.last_constraint_ns = s.mono_ns;
             let scale_r = match self.motion_cue.mount_mode {
                 MountMode::RigidMount => 1.0,
@@ -482,8 +482,13 @@ impl GekkZeroEngine {
             > 2.5
     }
 
+    /// A ferry or a train under the car does not move the way the car points.
+    fn is_carried(&self) -> bool {
+        (self.context_flags & context_flags::TRANSIT_AMBIGUITY) != 0
+    }
+
     fn update_rest(&mut self, mono_ns: u64, dt: f64, accel: Vec3) {
-        if (self.context_flags & context_flags::TRANSIT_AMBIGUITY) != 0 {
+        if self.is_carried() {
             // On a ferry or a car train the phone is at rest, but the position is not.
             self.rest = RestDetector::new();
             return;
@@ -658,6 +663,9 @@ impl GekkZeroEngine {
 
     /// Cars move the way they point. On a straight road that links heading and mounting.
     fn use_course(&mut self) {
+        if self.is_carried() {
+            return;
+        }
         let v = self.eskf.v;
         let speed = libm::hypot(v.x, v.y);
         let motion = self.eskf.horizontal_motion(self.motion_cue.smooth_accel());
@@ -2672,6 +2680,35 @@ mod tests {
                 }
             }
             assert!(worst > 0.0 && worst < 2.0, "{seconds}: {worst}");
+        }
+    }
+
+    /// A ferry carries the car sideways, or almost straight on. Neither says anything about the way
+    /// the phone is mounted.
+    #[test]
+    fn a_carried_car_keeps_its_heading() {
+        for (angle, tolerance) in [(core::f64::consts::FRAC_PI_2, 0.15), (0.06, 0.03)] {
+            let mut trip = Trip::new(16.0);
+            for (seconds, accel) in [
+                (10.0, 0.0),
+                (4.0, -2.0),
+                (10.0, 0.0),
+                (4.0, -2.0),
+                (10.0, 0.0),
+            ] {
+                trip.drive(seconds, accel, |_| {});
+            }
+            assert!(trip.eng.eskf.mount_known);
+            trip.eng.set_transit_ambiguity(true);
+            // From here on the car's axes of `Trip` are those of the ferry.
+            trip.yaw = angle;
+            trip.mount = Quat::from_yaw(-angle).mul(trip.mount);
+            for (seconds, accel) in [(20.0, 0.4), (60.0, 0.0), (20.0, -0.4), (20.0, 0.0)] {
+                trip.drive(seconds, accel, |sol| {
+                    assert_eq!(sol.integrity, IntegrityState::Nominal, "{angle}: {sol:?}");
+                    assert!(sol.yaw_enu_rad.abs() < tolerance, "{angle}: {sol:?}");
+                });
+            }
         }
     }
 }
