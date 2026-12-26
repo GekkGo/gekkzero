@@ -2638,6 +2638,26 @@ mod tests {
         assert!(trip.horizontal_error() < 5.0, "{}", trip.horizontal_error());
     }
 
+    /// Every outage drives the uncertainty up, but not so far that any position fits.
+    #[test]
+    fn a_signal_that_comes_back_elsewhere_is_refused() {
+        for outage_s in [3.0, 5.0, 10.0, 60.0] {
+            for offset_m in [0.0, 5_000.0] {
+                let mut trip = Trip::new(15.0);
+                trip.drive(30.0, 0.0, |_| {});
+                trip.gnss = false;
+                trip.drive(outage_s, 0.0, |_| {});
+                trip.gnss = true;
+                trip.position_error = Vec3::new(offset_m, 0.0, 0.0);
+                let mut trusted = false;
+                trip.drive(60.0, 0.0, |sol| {
+                    trusted |= sol.integrity == IntegrityState::Nominal;
+                });
+                assert_eq!(trusted, offset_m == 0.0, "{outage_s} {offset_m}");
+            }
+        }
+    }
+
     /// The last fix before a tunnel is often a jammed one.
     #[test]
     fn a_long_tunnel_is_no_reason_to_start_again() {

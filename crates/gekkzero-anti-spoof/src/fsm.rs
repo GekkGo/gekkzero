@@ -209,10 +209,16 @@ impl TrustFsm {
             }
             IntegrityState::JammedDenied => {
                 // Preserve `from_spoof_recovery` across jams/outages!
-                self.state = IntegrityState::RecoveryAcquisition;
-                self.recovery_start_ns = mono_ns;
                 self.clear_streak = Streak::NONE;
-                self.suppress_next_pos_gate = false;
+                if n_layers == 0 {
+                    self.state = IntegrityState::RecoveryAcquisition;
+                    self.recovery_start_ns = mono_ns;
+                } else if self.from_spoof_recovery {
+                    self.state = IntegrityState::ConfirmedSpoof;
+                } else {
+                    self.state = IntegrityState::SuspectSpoof;
+                    self.suspect_streak = Streak::first(mono_ns);
+                }
             }
             IntegrityState::SuspectSpoof => {
                 if n_layers >= 1 {
@@ -447,5 +453,20 @@ mod tests {
         }
         fsm.on_gnss_evidence(9 * SECOND, &evidence(0));
         assert_eq!(fsm.state, IntegrityState::RecoveryAcquisition);
+    }
+
+    #[test]
+    fn a_flagged_fix_is_no_recovery() {
+        let mut fsm = TrustFsm::new(RecoveryConfig::default());
+        fsm.notify_initialized(SECOND);
+        fsm.on_tick(10 * SECOND);
+        assert_eq!(fsm.state, IntegrityState::JammedDenied);
+        let action = fsm.on_gnss_evidence(11 * SECOND, &evidence(LAYER_3_BIT));
+        assert_eq!(action.state, IntegrityState::SuspectSpoof);
+        assert!(!action.accept_gnss_pos && !action.accept_gnss_vel);
+        for k in 12..=15 {
+            fsm.on_gnss_evidence(k * SECOND, &evidence(LAYER_3_BIT));
+        }
+        assert_eq!(fsm.state, IntegrityState::ConfirmedSpoof);
     }
 }

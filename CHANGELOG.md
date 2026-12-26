@@ -71,6 +71,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Demo: scrubbing or injecting no longer rewrites past seconds, the HPL ring is to scale, the page fits phones, and it says why the engine cannot run.
 - `demo/build.sh` works with `CARGO_TARGET_DIR` set.
 
+### Security
+- A fix that contradicts dead reckoning when the signal returns after an outage is now suspected instead of trusted after `6 s`.
+
 ### Removed
 - **Breaking (Rust):** `MotionCueDetector::is_stationary` (use `RestDetector`) and `ScenarioKind::is_clean_for_fpr`.
 

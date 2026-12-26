@@ -296,8 +296,9 @@ stateDiagram-v2
     DegradedMultipath --> SuspectSpoof : n_layers >= 1 (incl. Layer 4 CUSUM)
     DegradedMultipath --> JammedDenied : Outage > 2s or RF jam
 
-    JammedDenied --> RecoveryAcquisition : Signal returns (preserves backoff)
-    JammedDenied --> ConfirmedSpoof : Hard veto (mock / OSNMA fail / hijack)
+    JammedDenied --> RecoveryAcquisition : Signal returns, n_layers == 0 (preserves backoff)
+    JammedDenied --> SuspectSpoof : Signal returns, n_layers >= 1
+    JammedDenied --> ConfirmedSpoof : Hard veto, or n_layers >= 1 after a spoof
 
     SuspectSpoof --> ConfirmedSpoof : n_layers >= 2 (3x), one decisive layer (5x) or hard veto
     SuspectSpoof --> RecoveryAcquisition : 4 clean epochs in a row, or restart
