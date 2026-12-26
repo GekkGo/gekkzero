@@ -365,18 +365,38 @@ impl FejEskf {
         }
     }
 
-    /// Take the heading from the course of the car, whose mounting is known.
+    /// Take the heading from the course of the car, whose mounting is known. The levelling stays.
     pub fn align_heading_to_course(&mut self, course: f64, course_std: f64) {
         let error = wrap_pi(course - self.vehicle_yaw());
-        let accel_var = self.accel_std_mps2() * self.accel_std_mps2();
-        let cov = Mat3([
-            [accel_var, 0.0, 0.0],
-            [0.0, accel_var, 0.0],
-            [0.0, 0.0, course_std * course_std],
-        ]);
-        let tilt_age_s = self.tilt_age_s;
-        self.align_heading(error, [0.0; 2], cov);
-        self.tilt_age_s = tilt_age_s;
+        self.q_np = Quat::from_yaw(error).mul(self.q_np).normalize();
+        self.fej_q_np = self.q_np;
+        self.fej_v = self.v;
+        self.fej_p = self.p;
+        self.heading_known = true;
+        // The part of `δθ` about Up becomes that of `δφ_VP`, plus the error of the course.
+        let up = self.q_np.to_mat3().0[2];
+        for j in 0..ERR_DIM {
+            let news: f64 = (0..3)
+                .map(|k| up[k] * (self.cov[IDX_PHI_VP + k][j] - self.cov[IDX_THETA + k][j]))
+                .sum();
+            for i in 0..3 {
+                self.cov[IDX_THETA + i][j] += up[i] * news;
+            }
+        }
+        for row in self.cov.iter_mut() {
+            let news: f64 = (0..3)
+                .map(|k| up[k] * (row[IDX_PHI_VP + k] - row[IDX_THETA + k]))
+                .sum();
+            for i in 0..3 {
+                row[IDX_THETA + i] += up[i] * news;
+            }
+        }
+        for i in 0..3 {
+            for j in 0..3 {
+                self.cov[IDX_THETA + i][IDX_THETA + j] += up[i] * up[j] * course_std * course_std;
+            }
+        }
+        self.symmetrize_cov();
     }
 
     pub fn vehicle_yaw(&self) -> f64 {
@@ -1649,6 +1669,28 @@ mod tests {
         assert!(eskf.phone_yaw_std() > 0.2);
         let std = eskf.yaw_std_rad();
         assert!((0.02..0.03).contains(&std), "{std}");
+    }
+
+    #[test]
+    fn a_heading_from_the_course_inherits_the_error_of_the_mounting() {
+        let mount = Quat::exp(Vec3::new(1.4, -0.3, 0.8));
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        eskf.initialize(Vec3::ZERO, Vec3::ZERO, mount, mount);
+        eskf.forget_heading();
+        let mount_yaw_std = eskf.std_along_up(IDX_PHI_VP);
+        eskf.align_heading_to_course(2.0, 0.03);
+        assert!((eskf.vehicle_yaw() - 2.0).abs() < 1e-9);
+        // The car is as certain as its course, the phone as uncertain as its mounting.
+        assert!(
+            (eskf.yaw_std_rad() - 0.03).abs() < 1e-3,
+            "{}",
+            eskf.yaw_std_rad()
+        );
+        assert!(
+            eskf.phone_yaw_std() > mount_yaw_std,
+            "{}",
+            eskf.phone_yaw_std()
+        );
     }
 
     /// The variance by which one state adds to the shadow's velocity must equal the square of what
