@@ -67,6 +67,7 @@ pub struct EngineConfig {
     pub mount: Option<Quat>,
     pub has_raw_baro: bool,
     pub has_die_temp: bool,
+    /// Also set by the first vehicle speed.
     pub has_wheel_odo: bool,
     pub has_map_graph: bool,
 }
@@ -690,6 +691,7 @@ impl GekkZeroEngine {
     }
 
     fn handle_speed(&mut self, s: &SpeedSample) {
+        self.cfg.has_wheel_odo = true;
         if self.eskf.initialized {
             let std_mps = if s.std_mps > 0.0 {
                 s.std_mps.max(0.2)
@@ -1650,7 +1652,9 @@ mod tests {
                 speed_mps: 25.0,
                 std_mps,
             }));
-            eng.flush(mono_ns).vel_enu_mps[0]
+            let sol = eng.flush(mono_ns);
+            assert_ne!(sol.observability_mask & observability::HAS_WHEEL_ODO, 0);
+            sol.vel_enu_mps[0]
         };
         let poor = after_speed_sample(2.0);
         assert!(poor < after_speed_sample(0.2) - 0.1);
