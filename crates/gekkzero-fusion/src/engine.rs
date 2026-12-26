@@ -926,7 +926,8 @@ impl GekkZeroEngine {
         let (moved, dv, unknown_dv) = if self.eskf.heading_known {
             (moved, dv, 0.0)
         } else {
-            let late_s = epoch_ns.saturating_sub(g.mono_ns) as f64 * 1e-9;
+            // Negative for a fix after the last IMU sample.
+            let late_s = self.state_ns as f64 * 1e-9 - g.mono_ns as f64 * 1e-9;
             (
                 self.eskf.v.scale(late_s),
                 Vec3::ZERO,
@@ -1245,7 +1246,7 @@ impl GekkZeroEngine {
         self.set_latitude(g.lat_deg);
         let late_s = (epoch_ns - g.mono_ns) as f64 * 1e-9;
         self.eskf.initialize(
-            vel.scale(late_s),
+            Vec3::ZERO,
             vel,
             Quat::from_accel_and_yaw(level, 0.0),
             self.cfg.mount.unwrap_or(Quat::IDENTITY),
@@ -1257,6 +1258,8 @@ impl GekkZeroEngine {
             g.v_acc_m.max(4.0) as f64,
             g.has_velocity.then_some(g.speed_acc_mps.max(0.5) as f64),
         );
+        let (p, cov) = self.eskf.predict_position(late_s);
+        self.eskf.reset_position(p, cov);
         self.common_error = common_error(g);
         self.state_ns = epoch_ns;
         self.last_gnss_ns = g.mono_ns;
@@ -2106,6 +2109,48 @@ mod tests {
         fix.utc_ns = utc;
         eng.push_event(SensorEvent::Gnss(fix));
         assert_eq!(eng.flush(T0 + 250 * TICK).utc_ns, utc + 250 * TICK);
+    }
+
+    /// A slow IMU leaves the filter up to one of its samples behind a fix.
+    #[test]
+    fn a_fix_between_two_slow_imu_samples_does_not_push_the_car_ahead() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        for k in 0..3_000u64 {
+            let t = T0 + k * TICK;
+            if k % 20 == 0 {
+                eng.push_event(SensorEvent::Imu(level_imu(t)));
+            }
+            if k % 100 == 19 {
+                eng.push_event(SensorEvent::Gnss(east_fix(t, k as f64 * 0.2)));
+            }
+            let error = east_m(&eng.step(t)) - k as f64 * 0.2;
+            assert!(k < 1_000 || error.abs() < 0.3, "{k}: {error}");
+        }
+    }
+
+    /// Without a velocity, nobody knows how far the car has come since a late first fix.
+    #[test]
+    fn a_late_first_fix_is_as_uncertain_as_the_way_since() {
+        for has_velocity in [false, true] {
+            let mut eng = GekkZeroEngine::new(EngineConfig::default());
+            for k in 0..3_000u64 {
+                let t = T0 + k * TICK;
+                eng.push_event(SensorEvent::Imu(level_imu(t)));
+                if k == 600 {
+                    let mut fix = east_fix(T0, 0.0);
+                    fix.has_velocity = has_velocity;
+                    eng.push_event(SensorEvent::Gnss(fix));
+                } else if k > 600 && k % 100 == 0 {
+                    eng.push_event(SensorEvent::Gnss(east_fix(t, k as f64 * 0.2)));
+                }
+                let sol = eng.step(t);
+                if k >= 610 {
+                    let error = (east_m(&sol) - k as f64 * 0.2).abs();
+                    assert!(error < f64::from(sol.hpl_m), "{k}: {error} {sol:?}");
+                    assert_eq!(sol.integrity, IntegrityState::Nominal, "{k}");
+                }
+            }
+        }
     }
 
     /// Android hands out its last known location when positioning starts.
