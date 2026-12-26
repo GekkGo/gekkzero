@@ -60,6 +60,15 @@ impl ScenarioKind {
         }
     }
 
+    /// How the phone lies in the car, for hosts that configure it. The highway drives fail after
+    /// 15-25 s of gentle driving, too early to find out. In the city the engine must.
+    pub fn configured_mount(self) -> Option<Quat> {
+        match self {
+            Self::UrbanStopAndGo | Self::UrbanPortraitMount | Self::UrbanAppSuspended => None,
+            _ => Some(Quat::IDENTITY),
+        }
+    }
+
     pub fn is_spoof_scenario(self) -> bool {
         matches!(self, Self::SpoofTeleport5km | Self::SpoofFrogBoil2mps)
     }

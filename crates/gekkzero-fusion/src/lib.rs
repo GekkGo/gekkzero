@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::all)]
 
+pub mod align;
 pub mod baro;
 pub mod calib;
 pub mod engine;

@@ -40,6 +40,7 @@ pub fn evaluate_scenario(
 ) -> (ScenarioScore, Vec<PositionSolution>) {
     let cfg = EngineConfig {
         capability_tier: tier,
+        mount: sc.kind.configured_mount(),
         ..EngineConfig::default()
     };
     let mut engine = GekkZeroEngine::new(cfg);

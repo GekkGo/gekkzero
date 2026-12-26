@@ -19,7 +19,7 @@
 
 use crate::integrity::nis;
 use crate::math::{
-    G_STD, Mat3, Quat, Vec3, clamp, invert_spd_small, omega_ie_enu, somigliana_gravity,
+    G_STD, Mat3, Quat, Vec3, clamp, invert_spd_small, omega_ie_enu, somigliana_gravity, wrap_pi,
 };
 
 pub const ERR_DIM: usize = 24;
@@ -101,6 +101,12 @@ pub struct HorizontalMotion {
 /// White acceleration (m²/s³) a road vehicle may undergo unobserved: 3 m/s after 1 s, 9.5 m/s after
 /// 10 s (1σ). Vertically it is far smaller.
 const COAST_ACCEL_PSD: [f64; 3] = [9.0, 9.0, 0.5];
+/// For so long (s) an acceleration keeps its direction. Turns its square into a noise density.
+const ACCEL_HOLD_S: f64 = 1.0;
+/// Gyro scale-factor error: turning the phone by 90° costs 2°.
+const GYRO_SCALE_STD: f64 = 0.02;
+/// A linear filter cannot make use of a worse heading (rad, 1σ).
+const MAX_HEADING_STD: f64 = 0.35;
 /// Turn rate (rad/s) and tilt change (rad/√s) a road vehicle may undergo unobserved, 1σ.
 const COAST_YAW_RATE: f64 = 0.3;
 const COAST_TILT_RW: f64 = 0.03;
@@ -133,6 +139,11 @@ pub struct FejEskf {
     prev_dt: f64,
     has_prev_imu: bool,
     pub initialized: bool,
+    /// Without a known heading `q_np` is only level, and the accelerometer cannot tell which way
+    /// the car gains speed.
+    pub heading_known: bool,
+    /// Without a known mounting `q_vp` is meaningless and nothing may use the car's axes.
+    pub mount_known: bool,
     /// Optional out-of-state die-temp compensation added directly to biases.
     pub tco_ba: Vec3,
     pub tco_bg: Vec3,
@@ -163,6 +174,8 @@ impl FejEskf {
             prev_dt: 0.01,
             has_prev_imu: false,
             initialized: false,
+            heading_known: false,
+            mount_known: false,
             tco_ba: Vec3::ZERO,
             tco_bg: Vec3::ZERO,
         };
@@ -198,6 +211,8 @@ impl FejEskf {
         self.fej_q_np = self.q_np;
         self.has_prev_imu = false;
         self.initialized = true;
+        self.heading_known = true;
+        self.mount_known = true;
         self.reset_default_cov();
     }
 
@@ -254,6 +269,118 @@ impl FejEskf {
             }
         }
         self.symmetrize_cov();
+        if self.phone_yaw_std() > MAX_HEADING_STD {
+            self.forget_heading();
+        }
+    }
+
+    /// Keep only the levelling of `q_np`.
+    pub fn forget_heading(&mut self) {
+        self.heading_known = false;
+        // What velocity and attitude have in common comes from the heading.
+        for i in 0..2 {
+            for j in 0..6 {
+                self.cov[IDX_V + i][IDX_THETA + j] = 0.0;
+                self.cov[IDX_THETA + j][IDX_V + i] = 0.0;
+            }
+        }
+    }
+
+    /// Turn `q_np` by `yaw` about Up, then remove the tilt that explains the horizontal
+    /// acceleration `tilt_accel` (ENU). `cov` is the covariance of what remains: that acceleration
+    /// (east, north) and the yaw.
+    pub fn align_heading(&mut self, yaw: f64, tilt_accel: [f64; 2], cov: Mat3) {
+        let tilt = Vec3::new(-tilt_accel[1] / G_STD, tilt_accel[0] / G_STD, 0.0);
+        self.q_np = Quat::exp(tilt)
+            .mul(Quat::from_yaw(yaw))
+            .mul(self.q_np)
+            .normalize();
+        self.fej_q_np = self.q_np;
+        self.fej_v = self.v;
+        self.fej_p = self.p;
+        self.heading_known = true;
+        // An acceleration `a` and a yaw `ψ` belong to the rotation `(-a_n/g, a_e/g, ψ)` in ENU.
+        let r = self.q_np.to_mat3();
+        let per_g = 1.0 / G_STD;
+        let to_phone = r.transpose().mul_mat(Mat3([
+            [0.0, -per_g, 0.0],
+            [per_g, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ]));
+        // The accelerometer bias feigns some of that acceleration, and the tilt the rest.
+        let mut horizontal = r;
+        horizontal.0[2] = [0.0; 3];
+        let by_bias = to_phone.mul_mat(horizontal);
+        let own = to_phone.mul_mat(cov).mul_mat(to_phone.transpose());
+        self.derive_states(IDX_THETA, IDX_BA, by_bias, own);
+    }
+
+    /// Derive the mounting from the attitude of the car: its course and climb angle (rad), and the
+    /// 1σ of roll, pitch and yaw relative to that.
+    pub fn set_mount_from_course(&mut self, course: f64, climb: f64, std: [f64; 3]) {
+        let q_nv = Quat::from_yaw(course).mul(Quat::exp(Vec3::new(0.0, -climb, 0.0)));
+        self.q_vp = q_nv.conj().mul(self.q_np).normalize();
+        self.mount_known = true;
+        // `q_vp` inherits every error of `q_np`.
+        let r = self.q_vp.to_mat3();
+        let mut car = Mat3::ZERO;
+        for (i, s) in std.into_iter().enumerate() {
+            car.0[i][i] = s * s;
+        }
+        let own = r.transpose().mul_mat(car).mul_mat(r);
+        self.derive_states(IDX_PHI_VP, IDX_THETA, Mat3::IDENTITY, own);
+    }
+
+    /// Make the errors of the three states from `idx` those of the three from `source` times `by`,
+    /// plus an independent one with the covariance `own`.
+    fn derive_states(&mut self, idx: usize, source: usize, by: Mat3, own: Mat3) {
+        for j in (0..ERR_DIM).filter(|j| !(idx..idx + 3).contains(j)) {
+            let from = Vec3::new(
+                self.cov[source][j],
+                self.cov[source + 1][j],
+                self.cov[source + 2][j],
+            );
+            for (i, c) in by.mul_vec(from).to_array().into_iter().enumerate() {
+                self.cov[idx + i][j] = c;
+                self.cov[j][idx + i] = c;
+            }
+        }
+        let var = by
+            .mul_mat(self.cov_block(source))
+            .mul_mat(by.transpose())
+            .add_mat(own);
+        for (i, row) in var.0.iter().enumerate() {
+            self.cov[idx + i][idx..idx + 3].copy_from_slice(row);
+        }
+    }
+
+    /// Take the heading from the course of the car, whose mounting is known.
+    pub fn align_heading_to_course(&mut self, course: f64, course_std: f64) {
+        let error = wrap_pi(course - self.vehicle_yaw());
+        let accel_var = self.accel_std_mps2() * self.accel_std_mps2();
+        let cov = Mat3([
+            [accel_var, 0.0, 0.0],
+            [0.0, accel_var, 0.0],
+            [0.0, 0.0, course_std * course_std],
+        ]);
+        self.align_heading(error, [0.0; 2], cov);
+    }
+
+    pub fn vehicle_yaw(&self) -> f64 {
+        self.q_np.mul(self.q_vp.conj()).yaw_enu()
+    }
+
+    /// Replace the covariance of three states, and forget what they have in common with others.
+    fn set_cov_block(&mut self, idx: usize, block: Mat3) {
+        for i in idx..idx + 3 {
+            for j in 0..ERR_DIM {
+                self.cov[i][j] = 0.0;
+                self.cov[j][i] = 0.0;
+            }
+        }
+        for (i, row) in block.0.iter().enumerate() {
+            self.cov[idx + i][idx..idx + 3].copy_from_slice(row);
+        }
     }
 
     /// Admit that the horizontal velocity may be off by another `std_mps`.
@@ -279,24 +406,51 @@ impl FejEskf {
 
     /// How the vehicle moves horizontally while the accelerometer reads `accel_m`.
     pub fn horizontal_motion(&self, accel_m: Vec3) -> HorizontalMotion {
+        let (a, h) = self.horizontal_accel(accel_m);
+        HorizontalMotion {
+            speed: libm::hypot(self.v.x, self.v.y),
+            speed_std: max_horizontal_std(&self.vel_cov_enu()),
+            accel: libm::hypot(a[0], a[1]),
+            accel_std: max_horizontal_std(&self.projected_cov(&h)),
+        }
+    }
+
+    /// East and north acceleration while the accelerometer reads `accel_m`, and its Jacobian.
+    fn horizontal_accel(&self, accel_m: Vec3) -> ([f64; 2], [[f64; ERR_DIM]; 2]) {
         let r_np = self.q_np.to_mat3();
         let f = accel_m - self.b_a - self.tco_ba;
         let a = r_np.mul_vec(f);
         // ∂a/∂δθ = -R [f]_×, ∂a/∂δb_a = -R
         let da_dtheta = r_np.mul_mat(f.skew()).scale(-1.0);
-        let mut h = [[0.0; ERR_DIM]; 3];
-        for (i, row) in h.iter_mut().enumerate().take(2) {
+        let mut h = [[0.0; ERR_DIM]; 2];
+        for (i, row) in h.iter_mut().enumerate() {
             row[IDX_THETA..IDX_THETA + 3].copy_from_slice(&da_dtheta.0[i]);
             for c in 0..3 {
                 row[IDX_BA + c] = -r_np.0[i][c];
             }
         }
-        HorizontalMotion {
-            speed: libm::hypot(self.v.x, self.v.y),
-            speed_std: max_horizontal_std(&self.vel_cov_enu()),
-            accel: libm::hypot(a.x, a.y),
-            accel_std: max_horizontal_std(&self.projected_cov(&h)),
-        }
+        ([a.x, a.y], h)
+    }
+
+    /// Level the phone, given that the car's real acceleration is zero but for `std_mps2` while
+    /// `accel` (m/s², in the horizontal axes of `q_np`) is felt. With a known heading, velocity
+    /// updates do this.
+    pub fn update_level(&mut self, accel: [f64; 2], std_mps2: f64) {
+        let (_, h) = self.horizontal_accel(self.accel_at_rest());
+        let v = std_mps2 * std_mps2;
+        let nu = [-accel[0], -accel[1]];
+        self.update_linear::<2>(&h, &nu, &[[v, 0.0], [0.0, v]], 1e6);
+    }
+
+    /// Horizontal acceleration, in the axes of `q_np`, that a reading means.
+    pub fn level_accel(&self, accel_m: Vec3) -> [f64; 2] {
+        self.horizontal_accel(accel_m).0
+    }
+
+    /// What the accelerometer should read in a standing car.
+    fn accel_at_rest(&self) -> Vec3 {
+        let up = Vec3::from_array(self.q_np.to_mat3().0[2]);
+        up.scale(G_STD) + self.b_a + self.tco_ba
     }
 
     /// 1σ of the horizontal acceleration that tilt and accelerometer bias cause at rest.
@@ -311,9 +465,9 @@ impl FejEskf {
     }
 
     /// `H P Hᵀ`
-    fn projected_cov(&self, h: &[[f64; ERR_DIM]; 3]) -> Mat3 {
+    fn projected_cov(&self, h: &[[f64; ERR_DIM]; 2]) -> Mat3 {
         let mut out = [[0.0; 3]; 3];
-        for i in 0..3 {
+        for i in 0..2 {
             for j in 0..=i {
                 let mut sum = 0.0;
                 for (k, hk) in h[i].iter().enumerate().filter(|(_, hk)| **hk != 0.0) {
@@ -332,17 +486,7 @@ impl FejEskf {
     pub fn reset_position(&mut self, p: Vec3, pos_cov: Mat3) {
         self.p = p;
         self.fej_p = p;
-        for i in 0..3 {
-            for j in 0..ERR_DIM {
-                self.cov[IDX_P + i][j] = 0.0;
-                self.cov[j][IDX_P + i] = 0.0;
-            }
-        }
-        for i in 0..3 {
-            for j in 0..3 {
-                self.cov[IDX_P + i][IDX_P + j] = pos_cov.0[i][j];
-            }
-        }
+        self.set_cov_block(IDX_P, pos_cov);
     }
 
     /// Express the state in another local ENU frame, in which the current position is `p`. `rot`
@@ -371,13 +515,21 @@ impl FejEskf {
 
     /// Strapdown propagation with coning/sculling midpoint, Earth rate & Coriolis,
     /// and FEJ covariance propagation (`P ← Φ P Φᵀ + Q_d`).
-    pub fn propagate_imu(&mut self, accel_m: Vec3, gyro_m: Vec3, dt: f64, mount_rw_scale: f64) {
+    ///
+    /// Returns the velocity gained as the accelerometer sees it, in the frame of `q_np`.
+    pub fn propagate_imu(
+        &mut self,
+        accel_m: Vec3,
+        gyro_m: Vec3,
+        dt: f64,
+        mount_rw_scale: f64,
+    ) -> Vec3 {
         if !self.initialized || !(dt > 0.0 && dt <= 0.5) {
             self.prev_accel = accel_m;
             self.prev_gyro = gyro_m;
             self.has_prev_imu = false;
             self.prev_dt = 0.01;
-            return;
+            return Vec3::ZERO;
         }
         let f_hat = accel_m - self.b_a - self.tco_ba;
         let omega_hat = gyro_m - self.b_g - self.tco_bg;
@@ -420,8 +572,25 @@ impl FejEskf {
             - omega_ie_n.cross(self.v).scale(2.0);
 
         // Update nominal kinematics
+        let gained = a_n.scale(dt);
+        let turn = if self.heading_known {
+            Mat3::IDENTITY
+        } else {
+            // All that is known of the velocity is that it turns with the car.
+            Quat::from_yaw(r_np_old.mul_vec(dtheta_curr).z).to_mat3()
+        };
+        let next_velocity = |v: Vec3| {
+            let v = turn.mul_vec(v) + gained;
+            if self.heading_known {
+                v
+            } else {
+                v - Vec3::new(gained.x, gained.y, 0.0)
+            }
+        };
         let v_old = self.v;
-        self.v = self.v + a_n.scale(dt);
+        let fej_v_old = self.fej_v;
+        let (v_new, fej_v_new) = (next_velocity(v_old), next_velocity(fej_v_old));
+        self.v = v_new;
         self.p = self.p + (v_old + self.v).scale(0.5 * dt);
         self.q_np = self.q_np.mul(Quat::exp(dtheta_net)).normalize();
 
@@ -438,28 +607,43 @@ impl FejEskf {
         // The exact rotation, not `I - [ω dt]×`: at 40° per step the latter shears the covariance.
         let dth_dth = Quat::exp(dtheta_net).to_mat3().transpose();
 
-        let fej_v_old = self.fej_v;
-        self.fej_v = self.fej_v + a_n.scale(dt);
+        self.fej_v = fej_v_new;
         self.fej_p = self.fej_p + (fej_v_old + self.fej_v).scale(0.5 * dt);
         self.fej_q_np = self.fej_q_np.mul(Quat::exp(dtheta_net)).normalize();
 
         // Sparse transition Φ = I + F*dt
         let mut phi = self.scalar_transition(dt);
+        // Where the gyro bias turns a velocity that merely follows the car.
+        let across = [fej_v_old.y, -fej_v_old.x, 0.0];
         for r in 0..3 {
             phi[IDX_P + r][IDX_V + r] = dt;
             phi[IDX_THETA + r][IDX_BG + r] = -dt;
             for c in 0..3 {
-                phi[IDX_V + r][IDX_THETA + c] = dv_dtheta.0[r][c];
-                phi[IDX_V + r][IDX_BA + c] = dv_dba.0[r][c];
+                if self.heading_known || r == 2 {
+                    phi[IDX_V + r][IDX_THETA + c] = dv_dtheta.0[r][c];
+                    phi[IDX_V + r][IDX_BA + c] = dv_dba.0[r][c];
+                } else {
+                    phi[IDX_V + r][IDX_BG + c] = across[r] * r_np_old.0[2][c] * dt;
+                }
+                phi[IDX_V + r][IDX_V + c] = turn.0[r][c];
                 phi[IDX_THETA + r][IDX_THETA + c] = dth_dth.0[r][c];
             }
         }
         self.propagate_cov(&phi);
 
         // Add continuous-time discretized process noise Q_d
-        let qa = self.cfg.accel_noise_std * self.cfg.accel_noise_std * dt;
-        let qg = self.cfg.gyro_noise_std * self.cfg.gyro_noise_std * dt;
+        let accel_psd = self.cfg.accel_noise_std * self.cfg.accel_noise_std;
+        let accel_psd_h = if self.heading_known {
+            accel_psd
+        } else {
+            // Its size is known as well as the levelling, its direction is not.
+            let m = self.horizontal_motion(accel_m);
+            accel_psd + (m.accel * m.accel + m.accel_std * m.accel_std) * ACCEL_HOLD_S
+        };
+        let scale_noise = GYRO_SCALE_STD * GYRO_SCALE_STD * omega_hat.norm_sq();
+        let qg = (self.cfg.gyro_noise_std * self.cfg.gyro_noise_std + scale_noise) * dt;
         for i in 0..3 {
+            let qa = if i == 2 { accel_psd } else { accel_psd_h } * dt;
             self.cov[IDX_V + i][IDX_V + i] += qa;
             self.cov[IDX_P + i][IDX_P + i] += 0.25 * qa * dt * dt;
             self.cov[IDX_P + i][IDX_V + i] += 0.5 * qa * dt;
@@ -473,6 +657,7 @@ impl FejEskf {
         self.prev_gyro = gyro_m;
         self.prev_dt = dt;
         self.has_prev_imu = true;
+        gained
     }
 
     /// Transition of the states that do not depend on the motion: biases, barometer and clock.
@@ -578,7 +763,8 @@ impl FejEskf {
         nis_gate: f64,
     ) -> NhcUpdateResult {
         let v_v = self.vehicle_velocity_v(gyro_m);
-        if v_v.x.abs() < 1.5 || accel_lat_abs > 4.0 {
+        let usable = self.heading_known && self.mount_known;
+        if !usable || v_v.x.abs() < 1.5 || accel_lat_abs > 4.0 {
             return NhcUpdateResult {
                 residual: [v_v.y, v_v.z],
                 nis: 0.0,
@@ -698,16 +884,27 @@ impl FejEskf {
         gyro_m: Vec3,
         std_mps: f64,
     ) -> (f64, bool) {
-        let r_np = self.q_np.to_mat3();
-        let r_vp = self.q_vp.to_mat3();
-        let v_v = self.vehicle_velocity_v(gyro_m);
-        let j_v = r_vp.mul_mat(r_np.transpose());
+        let (forward, v_x) = if self.mount_known && self.heading_known {
+            let r_np = self.q_np.to_mat3();
+            let j_v = self.q_vp.to_mat3().mul_mat(r_np.transpose());
+            (
+                Vec3::from_array(j_v.0[0]),
+                self.vehicle_velocity_v(gyro_m).x,
+            )
+        } else {
+            // Cars move along their axis.
+            let speed = libm::hypot(self.v.x, self.v.y);
+            if speed < 1.0 {
+                return (0.0, false);
+            }
+            (Vec3::new(self.v.x, self.v.y, 0.0).scale(1.0 / speed), speed)
+        };
         let mut h = [[0.0; ERR_DIM]; 1];
-        for c in 0..3 {
-            h[0][IDX_V + c] = self.s_odo * j_v.0[0][c];
+        for (c, j) in forward.to_array().into_iter().enumerate() {
+            h[0][IDX_V + c] = self.s_odo * j;
         }
-        h[0][IDX_S_ODO] = v_v.x;
-        let nu = [speed_mps - self.s_odo * v_v.x];
+        h[0][IDX_S_ODO] = v_x;
+        let nu = [speed_mps - self.s_odo * v_x];
         let r = [[std_mps * std_mps]];
         self.update_linear::<1>(&h, &nu, &r, 25.0)
     }
@@ -929,6 +1126,22 @@ impl FejEskf {
         libm::sqrt(var)
     }
 
+    /// 1σ of the turn rate about ENU Up that the gyro bias feigns.
+    pub fn turn_rate_std(&self) -> f64 {
+        self.std_along_up(IDX_BG)
+    }
+
+    /// 1σ of the rotation of `q_np` about ENU Up.
+    fn phone_yaw_std(&self) -> f64 {
+        self.std_along_up(IDX_THETA)
+    }
+
+    /// 1σ along ENU Up of three states given in the phone frame.
+    fn std_along_up(&self, idx: usize) -> f64 {
+        let up = Vec3::from_array(self.q_np.to_mat3().0[2]);
+        libm::sqrt(up.dot(self.cov_block(idx).mul_vec(up)).max(0.0))
+    }
+
     fn cov_block(&self, idx: usize) -> Mat3 {
         let mut m = [[0.0; 3]; 3];
         for (i, row) in m.iter_mut().enumerate() {
@@ -991,6 +1204,7 @@ pub struct ShadowPropagator {
     pub max_window_s: f64,
     pub v: Vec3,
     pub q_np: Quat,
+    heading_known: bool,
     b_a: Vec3,
     b_g: Vec3,
     lat_deg: f64,
@@ -1013,6 +1227,7 @@ impl ShadowPropagator {
             max_window_s,
             v: Vec3::ZERO,
             q_np: Quat::IDENTITY,
+            heading_known: false,
             b_a: Vec3::ZERO,
             b_g: Vec3::ZERO,
             lat_deg: 25.2,
@@ -1030,6 +1245,7 @@ impl ShadowPropagator {
             active: true,
             v: eskf.v,
             q_np: eskf.q_np,
+            heading_known: eskf.heading_known,
             b_a: eskf.b_a + eskf.tco_ba,
             b_g: eskf.b_g + eskf.tco_bg,
             lat_deg: eskf.cfg.lat_deg,
@@ -1058,7 +1274,9 @@ impl ShadowPropagator {
         let g = somigliana_gravity(self.lat_deg, 0.0);
         let r = self.q_np.to_mat3();
         let f_n = r.mul_vec(f_hat);
-        self.v = self.v + (f_n + Vec3::new(0.0, 0.0, -g)).scale(dt);
+        if self.heading_known {
+            self.v = self.v + (f_n + Vec3::new(0.0, 0.0, -g)).scale(dt);
+        }
         self.q_np = self.q_np.mul(Quat::exp(omega_hat.scale(dt))).normalize();
         self.age_s += dt;
         self.int_f_r = self
@@ -1072,21 +1290,32 @@ impl ShadowPropagator {
         !self.active || self.age_s >= self.max_window_s
     }
 
-    /// Whether the filter has meanwhile levelled itself so well that a fresh start pays.
+    /// Whether the filter has meanwhile learned so much that a fresh start pays.
     pub fn is_outclassed_by(&self, eskf: &FejEskf) -> bool {
-        eskf.accel_std_mps2() < 0.7 * self.accel_std
+        eskf.accel_std_mps2() < 0.7 * self.accel_std || eskf.heading_known != self.heading_known
     }
 
     /// 1σ of the east and north velocity.
     pub fn velocity_std_mps(&self) -> [f64; 2] {
+        // Not in the covariance: vibration, and flex of car body and phone holder.
+        let mut unmodelled = 0.25 + 0.04 * self.age_s;
+        let mut scale = TILT_STD_SCALE;
+        if !self.heading_known {
+            // The car gained this speed, but nobody knows in which direction.
+            let gained = libm::hypot(self.int_f.x, self.int_f.y);
+            unmodelled += 2.25 * gained * gained;
+            // A steady gentle acceleration has passed for a tilt.
+            scale = 1.0;
+        }
+        // The heading is another matter: it may just have been found.
+        let tilt_only = Mat3([[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, 1.0]]);
+        let by_tilt = self.int_f.skew().mul_mat(tilt_only).mul_mat(self.r0);
         // δv = δv₀ - [∫f]_× R₀ δθ₀ - ∫R δb_a + ∫[f]_×∫R δb_g
         let by_state = [
-            self.int_f.skew().mul_mat(self.r0).scale(-TILT_STD_SCALE),
-            self.int_r.scale(-TILT_STD_SCALE),
-            self.int_f_r.scale(TILT_STD_SCALE),
+            by_tilt.scale(-1.0),
+            self.int_r.scale(-scale),
+            self.int_f_r.scale(scale),
         ];
-        // Not in the covariance: vibration, and flex of car body and phone holder.
-        let unmodelled = 0.25 + 0.04 * self.age_s;
         let mut std = [0.0; 2];
         for (axis, std) in std.iter_mut().enumerate() {
             let mut j = [0.0; INS_DIM];
@@ -1203,10 +1432,162 @@ mod tests {
             );
         }
         let trace: f64 = (0..3).map(|i| eskf.cov[IDX_THETA + i][IDX_THETA + i]).sum();
+        let scale_error = 3.0 * GYRO_SCALE_STD * GYRO_SCALE_STD * 1_250.0;
+        let expected = 3.0 * before + scale_error;
+        assert!((expected..expected + 0.01).contains(&trace), "{trace}");
+    }
+
+    #[test]
+    fn without_a_heading_the_velocity_only_turns_with_the_car() {
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        let v = Vec3::new(10.0, 0.0, 0.0);
+        eskf.initialize(Vec3::ZERO, v, Quat::from_yaw(2.0), Quat::IDENTITY);
+        eskf.set_initial_accuracy(3.0, 5.0, Some(0.5));
+        eskf.forget_heading();
+        let accel = Vec3::new(2.0, -1.0, G_STD);
+        let quarter_turn = Vec3::new(0.0, 0.0, core::f64::consts::FRAC_PI_2);
+        for _ in 0..100 {
+            eskf.propagate_imu(accel, quarter_turn, 0.01, 1.0);
+        }
         assert!(
-            (3.0 * before..3.0 * before + 0.01).contains(&trace),
-            "{trace}"
+            eskf.v.x.abs() < 0.02 && (eskf.v.y - 10.0).abs() < 0.02,
+            "{:?}",
+            eskf.v
         );
+        // It has gained 2.2 m/s in some direction, give or take the levelling error.
+        let std = max_horizontal_std(&eskf.vel_cov_enu());
+        assert!((2.2..3.5).contains(&std), "{std}");
+        let nhc = eskf.update_nhc(Vec3::ZERO, 0.0, 0.0, 1.0, 1e6);
+        assert!(!nhc.accepted);
+    }
+
+    #[test]
+    fn a_straight_drive_reveals_the_turn_rate_bias_without_a_heading() {
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        let v = Vec3::new(20.0, 0.0, 0.0);
+        eskf.initialize(Vec3::ZERO, v, Quat::from_yaw(1.0), Quat::IDENTITY);
+        eskf.set_initial_accuracy(3.0, 5.0, Some(0.5));
+        eskf.forget_heading();
+        for k in 1..=3_000 {
+            let bias = Vec3::new(0.0, 0.0, 0.01);
+            eskf.propagate_imu(Vec3::new(0.0, 0.0, G_STD), bias, 0.01, 1.0);
+            if k % 100 == 0 {
+                eskf.update_level(eskf.level_accel(Vec3::new(0.0, 0.0, G_STD)), 0.5);
+                eskf.update_gnss_vel(v, Mat3::IDENTITY.scale(0.25), 1e6);
+            }
+        }
+        assert!((eskf.b_g.z - 0.01).abs() < 0.001, "{:?}", eskf.b_g);
+        assert!(eskf.turn_rate_std() < 0.003, "{}", eskf.turn_rate_std());
+    }
+
+    #[test]
+    fn a_long_gap_costs_the_heading() {
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        eskf.initialize(Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY, Quat::IDENTITY);
+        eskf.coast(0.6);
+        assert!(eskf.heading_known);
+        eskf.coast(3.0);
+        assert!(!eskf.heading_known);
+    }
+
+    #[test]
+    fn aligning_corrects_heading_and_tilt() {
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        let truth = Quat::from_yaw(-2.1).mul(Quat::exp(Vec3::new(0.9, 0.3, 0.0)));
+        let turn = 1.3;
+        let wrong = Quat::from_yaw(-turn)
+            .mul(Quat::exp(Vec3::new(0.03, -0.05, 0.0)))
+            .mul(truth);
+        eskf.initialize(Vec3::ZERO, Vec3::ZERO, wrong, Quat::IDENTITY);
+        // What a phone at rest feels, and GNSS does not confirm.
+        let at_rest = truth.conj().to_mat3().mul_vec(Vec3::new(0.0, 0.0, G_STD));
+        let [x, y] = eskf.level_accel(at_rest);
+        let feigned = Quat::from_yaw(turn)
+            .to_mat3()
+            .mul_vec(Vec3::new(-x, -y, 0.0));
+        let cov = Mat3([[0.0025, 0.0, 0.004], [0.0, 0.0025, 0.0], [0.004, 0.0, 0.01]]);
+        eskf.align_heading(turn, [feigned.x, feigned.y], cov);
+        let [x, y] = eskf.level_accel(at_rest);
+        assert!(libm::hypot(x, y) < 0.01, "{x} {y}");
+        let error = truth.conj().mul(eskf.q_np);
+        assert!(error.w.abs() > 0.999_999, "{error:?}");
+        assert!((eskf.phone_yaw_std() - 0.1).abs() < 1e-6);
+        // The filter now expects the same error of the acceleration, whatever the bias has in it.
+        let (_, h) = eskf.horizontal_accel(at_rest);
+        let accel = eskf.projected_cov(&h);
+        assert!((accel.0[0][0] - 0.0025).abs() < 1e-5, "{accel:?}");
+        assert!((accel.0[1][1] - 0.0025).abs() < 1e-5, "{accel:?}");
+        assert!(accel.0[0][1].abs() < 1e-5, "{accel:?}");
+        // Seeing the car at constant speed corrects the heading, too.
+        eskf.update_level([0.0, 0.0], 0.001);
+        assert!(eskf.phone_yaw_std() < 0.07, "{}", eskf.phone_yaw_std());
+    }
+
+    #[test]
+    fn the_mounting_follows_from_attitude_and_course() {
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        let mount = Quat::exp(Vec3::new(1.4, -0.3, 0.8));
+        let (course, climb) = (2.5_f64, 0.08_f64);
+        let axis = Vec3::new(libm::cos(course), libm::sin(course), libm::tan(climb));
+        let car = Quat::from_yaw(course).mul(Quat::exp(Vec3::new(0.0, -climb, 0.0)));
+        eskf.initialize(Vec3::ZERO, axis.scale(20.0), car.mul(mount), Quat::IDENTITY);
+        eskf.set_mount_from_course(course, climb, [0.05, 0.05, 0.02]);
+        assert!(mount.conj().mul(eskf.q_vp).w.abs() > 0.999_999);
+        // Up to the last bit the car now moves the way it points.
+        let v = eskf.vehicle_velocity_v(Vec3::ZERO);
+        assert!(v.y.abs() < 1e-9 && v.z.abs() < 1e-9 && v.x > 20.0, "{v:?}");
+        // The heading of the car is as certain as its course, however bad that of the phone.
+        assert!(eskf.phone_yaw_std() > 0.2);
+        let std = eskf.yaw_std_rad();
+        assert!((0.02..0.03).contains(&std), "{std}");
+    }
+
+    /// The variance by which one state adds to the shadow's velocity must equal the square of what
+    /// an error in that state does.
+    #[test]
+    fn shadow_uncertainty_matches_finite_differences() {
+        let step = 1e-3;
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        // Level, so that each axis of `δθ` is either a tilt or a heading error.
+        let v = Vec3::new(12.0, 3.0, 0.0);
+        eskf.initialize(Vec3::ZERO, v, Quat::from_yaw(0.7), Quat::IDENTITY);
+        let drive = |eskf: &FejEskf| {
+            let mut shadow = ShadowPropagator::new(12.0);
+            shadow.sync_from(eskf);
+            for k in 0..1_000 {
+                let accel = Vec3::new(1.5, libm::sin(f64::from(k) * 0.01), G_STD);
+                shadow.propagate(accel, Vec3::new(0.0, 0.0, 0.2), 0.01);
+            }
+            shadow
+        };
+        eskf.cov = [[0.0; ERR_DIM]; ERR_DIM];
+        let reference = drive(&eskf);
+        let unmodelled = reference.velocity_std_mps();
+        for i in 0..INS_DIM {
+            let mut dx = [0.0; ERR_DIM];
+            dx[IDX_V + i] = step;
+            let mut moved = eskf.clone();
+            moved.inject_error_state(&dx);
+            let error = drive(&moved).v - reference.v;
+            let mut unsure = eskf.clone();
+            unsure.cov[IDX_V + i][IDX_V + i] = step * step;
+            let std = drive(&unsure).velocity_std_mps();
+            let is_velocity_or_heading = i < 3 || IDX_V + i == IDX_THETA + 2;
+            let scale = if is_velocity_or_heading {
+                1.0
+            } else {
+                TILT_STD_SCALE
+            };
+            for (axis, error) in [error.x, error.y].into_iter().enumerate() {
+                let var = std[axis] * std[axis] - unmodelled[axis] * unmodelled[axis];
+                let claimed = libm::sqrt(var.max(0.0));
+                let expected = scale * error.abs();
+                assert!(
+                    (claimed - expected).abs() < 0.02 * expected + 2e-5,
+                    "state {i}, axis {axis}: {claimed} instead of {expected}"
+                );
+            }
+        }
     }
 
     #[test]

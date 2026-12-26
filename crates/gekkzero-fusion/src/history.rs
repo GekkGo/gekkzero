@@ -1,4 +1,5 @@
-//! Motion of the last seconds, used to bring a delayed GNSS fix to the filter's present.
+//! Motion of the last seconds as the accelerometer saw it, to bring a delayed GNSS fix to the
+//! filter's present and to compare speed changes with those GNSS reports.
 
 use gekkzero_core::math::Vec3;
 
@@ -6,31 +7,30 @@ const CAP: usize = 64;
 /// 64 entries this far apart reach back 3.2 s.
 const SPACING_NS: u64 = 50_000_000;
 
-/// Displacement and velocity change since an arbitrary start.
+/// Velocity gained since an arbitrary start, and its time integral.
 #[derive(Clone, Copy, Debug)]
-struct Entry {
-    mono_ns: u64,
-    p: Vec3,
-    v: Vec3,
+pub struct Gain {
+    pub mono_ns: u64,
+    pub velocity: Vec3,
+    pub integral: Vec3,
 }
 
-/// Displacement and velocity change from propagation alone. Filter corrections are left out: they
-/// move the estimate, not the vehicle.
+/// Filter corrections are left out: they move the estimate, not the vehicle.
 #[derive(Clone, Debug)]
 pub struct MotionHistory {
     /// Ring; the newest entry is at `next - 1`.
-    ring: [Entry; CAP],
+    ring: [Gain; CAP],
     len: usize,
     next: usize,
-    now: Entry,
+    now: Gain,
 }
 
 impl MotionHistory {
     pub const fn new(mono_ns: u64) -> Self {
-        let start = Entry {
+        let start = Gain {
             mono_ns,
-            p: Vec3::ZERO,
-            v: Vec3::ZERO,
+            velocity: Vec3::ZERO,
+            integral: Vec3::ZERO,
         };
         Self {
             ring: [start; CAP],
@@ -40,12 +40,13 @@ impl MotionHistory {
         }
     }
 
-    /// Record that the vehicle moved by `dp` and gained `dv` up to `mono_ns`.
-    pub fn advance(&mut self, mono_ns: u64, dp: Vec3, dv: Vec3) {
-        self.now = Entry {
+    /// Record that the vehicle gained the velocity `dv` until `mono_ns`.
+    pub fn advance(&mut self, mono_ns: u64, dv: Vec3) {
+        let dt = mono_ns.saturating_sub(self.now.mono_ns) as f64 * 1e-9;
+        self.now = Gain {
             mono_ns,
-            p: self.now.p + dp,
-            v: self.now.v + dv,
+            velocity: self.now.velocity + dv,
+            integral: self.now.integral + (self.now.velocity + dv.scale(0.5)).scale(dt),
         };
         let newest = self.ring[(self.next + CAP - 1) % CAP];
         if mono_ns.saturating_sub(newest.mono_ns) >= SPACING_NS {
@@ -55,33 +56,53 @@ impl MotionHistory {
         }
     }
 
-    /// Displacement and velocity change from `mono_ns` until now, given the velocity `v_now`.
-    ///
-    /// Before the oldest entry the velocity is taken as constant; the last value is the length of
-    /// that extrapolation in seconds.
-    pub fn since(&self, mono_ns: u64, v_now: Vec3) -> (Vec3, Vec3, f64) {
+    pub fn now(&self) -> Gain {
+        self.now
+    }
+
+    /// The gain at `mono_ns`, or `None` before the oldest entry. After the newest one the velocity
+    /// is taken as constant.
+    pub fn at(&self, mono_ns: u64) -> Option<Gain> {
         let mut later = self.now;
         if mono_ns >= later.mono_ns {
             let ahead_s = (mono_ns - later.mono_ns) as f64 * 1e-9;
-            return (v_now.scale(-ahead_s), Vec3::ZERO, 0.0);
+            later.integral = later.integral + later.velocity.scale(ahead_s);
+            later.mono_ns = mono_ns;
+            return Some(later);
         }
         for k in 1..=self.len {
             let entry = self.ring[(self.next + CAP - k) % CAP];
             if entry.mono_ns <= mono_ns {
                 let span = (later.mono_ns - entry.mono_ns).max(1) as f64;
                 let f = (mono_ns - entry.mono_ns) as f64 / span;
-                let at = |a: Vec3, b: Vec3| a + (b - a).scale(f);
-                return (
-                    self.now.p - at(entry.p, later.p),
-                    self.now.v - at(entry.v, later.v),
-                    0.0,
-                );
+                return Some(Gain {
+                    mono_ns,
+                    velocity: entry.velocity + (later.velocity - entry.velocity).scale(f),
+                    integral: entry.integral + (later.integral - entry.integral).scale(f),
+                });
             }
             later = entry;
         }
-        let missing_s = (later.mono_ns - mono_ns) as f64 * 1e-9;
-        let dv = self.now.v - later.v;
-        let dp = self.now.p - later.p + (v_now - dv).scale(missing_s);
+        None
+    }
+
+    /// Displacement and velocity change from `mono_ns` until now, given the velocity `v_now`.
+    ///
+    /// Before the oldest entry the velocity is taken as constant; the last value is the length of
+    /// that extrapolation in seconds.
+    pub fn since(&self, mono_ns: u64, v_now: Vec3) -> (Vec3, Vec3, f64) {
+        let oldest = self.ring[(self.next + CAP - self.len) % CAP];
+        let then = self.at(mono_ns).unwrap_or(oldest);
+        let lag_s = if mono_ns > self.now.mono_ns {
+            -((mono_ns - self.now.mono_ns) as f64 * 1e-9)
+        } else {
+            (self.now.mono_ns - then.mono_ns) as f64 * 1e-9
+        };
+        let dv = self.now.velocity - then.velocity;
+        let v0 = v_now - self.now.velocity;
+        let missing_s = then.mono_ns.saturating_sub(mono_ns) as f64 * 1e-9;
+        let dp =
+            v0.scale(lag_s) + self.now.integral - then.integral + (v_now - dv).scale(missing_s);
         (dp, dv, missing_s)
     }
 }
@@ -97,13 +118,8 @@ mod tests {
         // Constant acceleration of 2 m/s² from 10 m/s, sampled at 100 Hz for 10 s.
         let (p, v) = (|t: f64| 10.0 * t + t * t, |t: f64| 10.0 + 2.0 * t);
         let mut history = MotionHistory::new(0);
-        for k in 1..=1_000u32 {
-            let (t0, t1) = (f64::from(k - 1) * 0.01, f64::from(k) * 0.01);
-            history.advance(
-                u64::from(k) * 10 * MS,
-                Vec3::new(p(t1) - p(t0), 0.0, 0.0),
-                Vec3::new(2.0 * (t1 - t0), 0.0, 0.0),
-            );
+        for k in 1..=1_000 {
+            history.advance(k * 10 * MS, Vec3::new(0.02, 0.0, 0.0));
         }
         let v_now = Vec3::new(v(10.0), 0.0, 0.0);
         for lag_ms in [0u32, 7, 50, 133, 900, 3_100] {
@@ -117,7 +133,9 @@ mod tests {
         let (dp, _, missing) = history.since(6_000 * MS, v_now);
         assert!((0.7..1.0).contains(&missing), "{missing}");
         assert!((dp.x - (p(10.0) - p(6.0))).abs() < 1.0, "{dp:?}");
+        assert!(history.at(6_000 * MS).is_none());
         // A fix ahead of the last IMU sample is taken back.
-        assert_eq!(history.since(10_100 * MS, v_now).0.x, -0.1 * v_now.x);
+        let (dp, _, _) = history.since(10_100 * MS, v_now);
+        assert!((dp.x + 0.1 * v_now.x).abs() < 1e-9, "{dp:?}");
     }
 }

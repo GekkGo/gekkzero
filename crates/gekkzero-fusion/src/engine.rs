@@ -8,7 +8,7 @@ use gekkzero_core::eskf::{EskfConfig, FejEskf, ShadowPropagator, max_horizontal_
 use gekkzero_core::integrity::Chi2Alpha;
 use gekkzero_core::integrity::chi2_threshold;
 use gekkzero_core::math::{
-    EnuOrigin, Mat3, Quat, Vec3, approx_geoid_undulation_m, yaw_enu_to_bearing_true_deg,
+    EnuOrigin, Mat3, Quat, Vec3, approx_geoid_undulation_m, wrap_pi, yaw_enu_to_bearing_true_deg,
 };
 use gekkzero_core::types::{
     BaroSample, CapabilityTier, CoarseAnchor, GnssFix, ImuSample, IntegrityState, MagSample,
@@ -16,9 +16,10 @@ use gekkzero_core::types::{
     context_flags, observability,
 };
 
+use crate::align::HeadingAligner;
 use crate::baro::BaroTracker;
 use crate::calib::{ImuBias, MotionCueDetector, ThermalBiasSpline};
-use crate::history::MotionHistory;
+use crate::history::{Gain, MotionHistory};
 use crate::reorder::ReorderQueue;
 use crate::rest::{RestDetector, Verdict};
 
@@ -28,6 +29,15 @@ const MAX_FUTURE_SKEW_NS: u64 = 1_000_000_000;
 const MAX_IMU_GAP_NS: u64 = 500_000_000;
 /// Older fixes are leftovers, such as Android's last known location.
 const MAX_FIX_AGE_NS: u64 = 10_000_000_000;
+/// Below this speed (m/s) a car may be reversing, and GNSS does not tell its course well.
+const MIN_COURSE_SPEED: f64 = 5.0;
+/// The car may seem to move sideways by this much (rad) before its mounting is in doubt.
+const MAX_YAW_ERROR: f64 = 0.26;
+/// From this speed (m/s) on a bend can be felt, to this accuracy (m/s²).
+const MIN_BEND_SPEED: f64 = 3.0;
+const MAX_SIDEWAYS_ERROR_MPS2: f64 = 1.2;
+/// So many fixes in a row must show a car that moves sideways before its mounting is dropped.
+const MAX_SIDEWAYS_FIXES: u8 = 3;
 /// GNSS speed (m/s) that a standing car may show.
 const MAX_SPEED_ERROR_AT_REST: f64 = 0.8;
 /// The local tangent plane follows the vehicle once it is this far from the plane's origin.
@@ -44,6 +54,9 @@ pub struct EngineConfig {
     pub anti_spoof: AntiSpoofConfig,
     pub recovery: RecoveryConfig,
     pub shadow_max_window_s: f64,
+    /// Rotation from the phone's to the car's axes (forward, left, up) if the device is fixed in
+    /// the car. `None` finds it while driving, and again after the phone was moved.
+    pub mount: Option<Quat>,
     pub has_raw_baro: bool,
     pub has_die_temp: bool,
     pub has_wheel_odo: bool,
@@ -59,6 +72,7 @@ impl Default for EngineConfig {
             anti_spoof: AntiSpoofConfig::default(),
             recovery: RecoveryConfig::default(),
             shadow_max_window_s: 12.0, // Capped <= 15 s (RFC §5.2 M3!)
+            mount: None,
             has_raw_baro: true,
             has_die_temp: true,
             has_wheel_odo: false,
@@ -84,6 +98,13 @@ pub struct GekkZeroEngine {
     state_ns: u64,
     last_advance_ns: u64,
     history: MotionHistory,
+    aligner: HeadingAligner,
+    /// Position (ENU) and gain at the last fix, for hosts that report no velocity.
+    last_fix: Option<(Vec3, Gain)>,
+    /// Velocity (ENU) and gain at the last fix, for levelling.
+    last_velocity: Option<(Vec3, Gain)>,
+    last_handled_ns: u64,
+    sideways_fixes: u8,
     /// `(mono_ns, utc_ns)` of the last trusted fix.
     utc_anchor: Option<(u64, u64)>,
     last_gyro: Vec3,
@@ -122,6 +143,11 @@ impl GekkZeroEngine {
             state_ns: 0,
             last_advance_ns: 0,
             history: MotionHistory::new(0),
+            aligner: HeadingAligner::new(),
+            last_fix: None,
+            last_velocity: None,
+            last_handled_ns: 0,
+            sideways_fixes: 0,
             utc_anchor: None,
             last_gyro: Vec3::ZERO,
             last_accel: Vec3::new(0.0, 0.0, 9.7897),
@@ -245,6 +271,9 @@ impl GekkZeroEngine {
             *ins = convert(*ins);
         }
         self.recovery_start_meas = self.recovery_start_meas.map(convert);
+        if let Some((p, _)) = &mut self.last_fix {
+            *p = convert(*p);
+        }
         let [x, y] = self.recovery_accum_ins_xy;
         let accum = rot.mul_vec(Vec3::new(x, y, 0.0));
         self.recovery_accum_ins_xy = [accum.x, accum.y];
@@ -323,7 +352,8 @@ impl GekkZeroEngine {
         let rough_var = self
             .motion_cue
             .update(accel, gyro, &bias, g_local, dt.clamp(0.001, 0.2));
-        if self.motion_cue.mount_mode == MountMode::HandheldDetached {
+        let handled = self.motion_cue.mount_mode == MountMode::HandheldDetached;
+        if handled {
             self.context_flags |= context_flags::HANDHELD_DETACHED;
         } else {
             self.context_flags &= !context_flags::HANDHELD_DETACHED;
@@ -340,19 +370,26 @@ impl GekkZeroEngine {
             MountMode::PocketOrBag => 8.0,
             MountMode::HandheldDetached => 20.0,
         };
-        let (p, v) = (self.eskf.p, self.eskf.v);
-        self.eskf.propagate_imu(accel, gyro, dt, mount_rw_scale);
-        self.history
-            .advance(s.mono_ns, self.eskf.p - p, self.eskf.v - v);
+        let gained = self.eskf.propagate_imu(accel, gyro, dt, mount_rw_scale);
+        self.history.advance(s.mono_ns, gained);
         self.shadow.propagate(accel, gyro, dt);
 
         self.update_rest(s.mono_ns, dt, accel);
+        let handled = handled || self.phone_turns_alone();
+        if handled {
+            self.last_handled_ns = s.mono_ns;
+            self.eskf.mount_known &= self.cfg.mount.is_some();
+        }
         // Decimate the constraints to 10 Hz (avoids 10× covariance over-tightening — Audit #11!).
         let constrain = s.mono_ns.saturating_sub(self.last_constraint_ns) >= 100_000_000;
         if constrain && self.rest.is_still() {
             self.last_constraint_ns = s.mono_ns;
             self.eskf.update_zupt(0.04);
             self.eskf.update_zaru(self.motion_cue.smooth_gyro(), 0.0015);
+            if !self.eskf.heading_known {
+                let felt = self.eskf.level_accel(self.motion_cue.smooth_accel());
+                self.eskf.update_level(felt, 0.1);
+            }
             if self.fsm.state == IntegrityState::Nominal && s.die_temp_c.is_finite() {
                 // Store TOTAL bias (`b + tco`), never residual `b` alone (fixes Audit #2)!
                 self.thermal_spline.observe(
@@ -361,7 +398,7 @@ impl GekkZeroEngine {
                     self.eskf.b_g + self.eskf.tco_bg,
                 );
             }
-        } else if constrain && self.motion_cue.mount_mode != MountMode::HandheldDetached {
+        } else if constrain && !handled {
             self.last_constraint_ns = s.mono_ns;
             let scale_r = match self.motion_cue.mount_mode {
                 MountMode::RigidMount => 1.0,
@@ -403,14 +440,146 @@ impl GekkZeroEngine {
     /// uncertainty may stand still.
     fn bridge_gap(&mut self, mono_ns: u64) {
         if self.eskf.initialized {
-            let p = self.eskf.p;
             self.eskf
                 .coast(mono_ns.saturating_sub(self.state_ns) as f64 * 1e-9);
-            self.history.advance(mono_ns, self.eskf.p - p, Vec3::ZERO);
             self.shadow.active = false;
             self.rest = RestDetector::new();
         }
         self.state_ns = mono_ns;
+        self.restart_history();
+    }
+
+    /// The motion so far cannot be compared with what follows.
+    fn restart_history(&mut self) {
+        self.history = MotionHistory::new(self.state_ns);
+        self.aligner = HeadingAligner::new();
+        self.last_fix = None;
+        self.last_velocity = None;
+    }
+
+    /// Horizontal acceleration that is more than GNSS sees must be a levelling error.
+    fn level(&mut self, velocity: Vec3, std: f64, gain: Gain) {
+        let Some((last_velocity, last_gain, dt)) =
+            since_last(&mut self.last_velocity, velocity, gain)
+        else {
+            return;
+        };
+        let real = (velocity - last_velocity).scale(1.0 / dt);
+        let felt = (gain.velocity - last_gain.velocity).scale(1.0 / dt);
+        let real = libm::hypot(real.x, real.y);
+        let excess = felt.scale((1.0 - real / libm::hypot(felt.x, felt.y).max(1e-6)).max(0.0));
+        let before = self.eskf.accel_std_mps2();
+        self.eskf.update_level(
+            [excess.x, excess.y],
+            real + core::f64::consts::SQRT_2 * std / dt,
+        );
+        if self.eskf.accel_std_mps2() < 0.7 * before {
+            // The frame in which the gain was measured has changed.
+            self.aligner = HeadingAligner::new();
+        }
+    }
+
+    /// Compare the speed changes GNSS reports with those the phone felt, to find its heading.
+    fn find_heading(&mut self, g: &GnssFix, fix_enu: Vec3) {
+        let Some(gain) = self.history.at(g.mono_ns) else {
+            return;
+        };
+        let (velocity, std, gain) = if g.has_velocity {
+            let v = Vec3::new(
+                g.vel_enu_mps[0] as f64,
+                g.vel_enu_mps[1] as f64,
+                g.vel_enu_mps[2] as f64,
+            );
+            (v, g.speed_acc_mps.max(0.3) as f64, gain)
+        } else {
+            // Between two fixes the errors of the position mostly cancel.
+            let Some((p0, gain0, dt)) = since_last(&mut self.last_fix, fix_enu, gain) else {
+                return;
+            };
+            let mean = Gain {
+                mono_ns: gain0.mono_ns + (gain.mono_ns - gain0.mono_ns) / 2,
+                velocity: (gain.integral - gain0.integral).scale(1.0 / dt),
+                integral: Vec3::ZERO,
+            };
+            let std = (0.4 * g.h_acc_m.max(2.0) as f64 / dt).max(0.5);
+            ((fix_enu - p0).scale(1.0 / dt), std, mean)
+        };
+        self.level(velocity, std, gain);
+        self.aligner.observe(
+            velocity,
+            std,
+            &gain,
+            self.eskf.accel_std_mps2(),
+            self.eskf.turn_rate_std(),
+        );
+        if let Some(found) = self.aligner.solution() {
+            self.eskf
+                .align_heading(found.yaw, found.tilt_accel, found.cov);
+            self.restart_history();
+            self.shadow.active = false;
+        }
+    }
+
+    /// Turn rate about Up (rad/s).
+    fn turn_rate(&self) -> f64 {
+        let gyro = self.motion_cue.smooth_gyro() - self.eskf.b_g - self.eskf.tco_bg;
+        self.eskf.q_np.to_mat3().mul_vec(gyro).z
+    }
+
+    /// Whoever rides through a bend is pushed sideways by speed times turn rate. If the phone turns
+    /// without that, it does not turn with the car.
+    fn phone_turns_alone(&self) -> bool {
+        let v = self.eskf.v;
+        let speed = libm::hypot(v.x, v.y);
+        if !self.eskf.heading_known || speed < MIN_BEND_SPEED {
+            return false;
+        }
+        let [east, north] = self.eskf.level_accel(self.motion_cue.smooth_accel());
+        let sideways = (v.x * north - v.y * east) / speed;
+        (speed * self.turn_rate() - sideways).abs() > MAX_SIDEWAYS_ERROR_MPS2
+    }
+
+    /// Cars move the way they point. On a straight road that links heading and mounting.
+    fn use_course(&mut self) {
+        let v = self.eskf.v;
+        let speed = libm::hypot(v.x, v.y);
+        let motion = self.eskf.horizontal_motion(self.motion_cue.smooth_accel());
+        let turn_rate = self.turn_rate();
+        let course = libm::atan2(v.y, v.x);
+        let course_std = libm::hypot(motion.speed_std / speed.max(0.1), 0.02);
+        if speed < MIN_COURSE_SPEED || turn_rate.abs() > 0.05 {
+            return;
+        }
+        match (self.eskf.heading_known, self.eskf.mount_known) {
+            (true, false) => {
+                let settled_ns = self.state_ns.saturating_sub(self.last_handled_ns);
+                if settled_ns >= 2_000_000_000 && motion.accel < 1.0 {
+                    // Road slope and suspension make up the rest.
+                    let std = [0.05, 0.05, course_std];
+                    self.eskf
+                        .set_mount_from_course(course, libm::atan2(v.z, speed), std);
+                }
+            }
+            (false, true) => {
+                self.eskf.align_heading_to_course(course, course_std);
+                self.restart_history();
+                self.shadow.active = false;
+            }
+            (true, true) => {
+                let sideways = wrap_pi(course - self.eskf.vehicle_yaw()).abs();
+                let std = libm::hypot(course_std, self.eskf.yaw_std_rad());
+                if sideways < MAX_YAW_ERROR.max(4.0 * std) {
+                    self.sideways_fixes = 0;
+                } else if self.sideways_fixes < MAX_SIDEWAYS_FIXES {
+                    self.sideways_fixes += 1;
+                } else if self.cfg.mount.is_none() {
+                    // Someone turned the phone so gently that it did not look like handling.
+                    self.sideways_fixes = 0;
+                    self.eskf.mount_known = false;
+                }
+            }
+            (false, false) => {}
+        }
     }
 
     fn handle_baro(&mut self, s: &BaroSample) {
@@ -537,23 +706,29 @@ impl GekkZeroEngine {
             } else {
                 Vec3::ZERO
             };
-            let yaw = if g.has_velocity && (vel.x * vel.x + vel.y * vel.y) > 4.0 {
-                libm::atan2(vel.y, vel.x)
+            let level = if self.motion_cue.smooth_accel().norm() > 1.0 {
+                self.motion_cue.smooth_accel()
             } else {
-                0.0
+                self.last_accel
             };
-            let q_np = Quat::from_accel_and_yaw(self.last_accel, yaw);
             self.set_latitude(g.lat_deg);
             let late_s = (epoch_ns - g.mono_ns) as f64 * 1e-9;
-            self.eskf
-                .initialize(vel.scale(late_s), vel, q_np, Quat::IDENTITY);
+            self.eskf.initialize(
+                vel.scale(late_s),
+                vel,
+                Quat::from_accel_and_yaw(level, 0.0),
+                self.cfg.mount.unwrap_or(Quat::IDENTITY),
+            );
+            self.eskf.forget_heading();
+            self.eskf.mount_known = self.cfg.mount.is_some();
             self.eskf.set_initial_accuracy(
                 g.h_acc_m.max(2.0) as f64,
                 g.v_acc_m.max(4.0) as f64,
                 g.has_velocity.then_some(g.speed_acc_mps.max(0.5) as f64),
             );
             self.state_ns = epoch_ns;
-            self.history = MotionHistory::new(epoch_ns);
+            self.restart_history();
+            self.use_course();
             self.anchor_utc(g);
             self.anchor_baro(epoch_ns);
             self.shadow.sync_from(&self.eskf);
@@ -566,6 +741,16 @@ impl GekkZeroEngine {
         let fix_enu = origin.lla_to_enu(g.lat_deg, g.lon_deg, g.alt_ellipsoid_m);
         // Bring the fix to the filter's epoch.
         let (moved, dv, missing_s) = self.history.since(g.mono_ns, self.eskf.v);
+        let (moved, dv, unknown_dv) = if self.eskf.heading_known {
+            (moved, dv, 0.0)
+        } else {
+            let late_s = epoch_ns.saturating_sub(g.mono_ns) as f64 * 1e-9;
+            (
+                self.eskf.v.scale(late_s),
+                Vec3::ZERO,
+                libm::hypot(dv.x, dv.y),
+            )
+        };
         let meas_enu = fix_enu + moved;
         // An unrecorded second may hide 2 m/s of acceleration.
         let h_sig = (g.h_acc_m.max(2.0)) as f64 + missing_s * missing_s;
@@ -581,7 +766,7 @@ impl GekkZeroEngine {
                 g.vel_enu_mps[1] as f64,
                 g.vel_enu_mps[2] as f64,
             );
-        let v_sig_g = (g.speed_acc_mps.max(0.5)) as f64 + 2.0 * missing_s;
+        let v_sig_g = (g.speed_acc_mps.max(0.5)) as f64 + 2.0 * missing_s + unknown_dv;
         let vz_sig = v_sig_g * 1.5;
         let r_vel = Mat3([
             [v_sig_g * v_sig_g, 0.0, 0.0],
@@ -782,6 +967,16 @@ impl GekkZeroEngine {
                 .update_gnss_vel(vel_enu, r_vel, chi2_threshold(3, Chi2Alpha::P1e5));
         }
 
+        match action.state {
+            IntegrityState::Nominal | IntegrityState::DegradedMultipath => {
+                if !self.eskf.heading_known {
+                    self.find_heading(g, fix_enu);
+                }
+                self.use_course();
+            }
+            _ => self.aligner = HeadingAligner::new(),
+        }
+
         // Snapshot `recovery_prev_pair` AFTER `update_gnss_vel` so `P_pv` position shifts never
         // pollute the next tick's `dp = eskf.p - prev_p` (fixes tunnel-exit false NIS_POS_GATE!).
         if action.state == IntegrityState::RecoveryAcquisition && !ev.hard_veto {
@@ -856,10 +1051,10 @@ impl GekkZeroEngine {
             self.eskf.v.y as f32,
             self.eskf.v.z as f32,
         ];
-        let yaw = self.eskf.q_np.mul(self.eskf.q_vp.conj()).yaw_enu();
+        let (yaw, yaw_std) = self.heading();
         sol.yaw_enu_rad = yaw as f32;
         sol.bearing_true_deg = yaw_enu_to_bearing_true_deg(yaw) as f32;
-        sol.yaw_std_rad = self.eskf.yaw_std_rad() as f32;
+        sol.yaw_std_rad = yaw_std as f32;
 
         // Honest protection levels (wider on PvtOnly / multipath / degraded states; NEVER clamped!)
         // In DegradedMultipath, real urban NLOS errors routinely exceed raw filter 3.5σ because
@@ -909,6 +1104,22 @@ impl GekkZeroEngine {
         sol
     }
 
+    /// Yaw of the car and its 1σ, or its course while the mounting is unknown.
+    fn heading(&self) -> (f64, f64) {
+        if self.eskf.heading_known && self.eskf.mount_known {
+            return (self.eskf.vehicle_yaw(), self.eskf.yaw_std_rad());
+        }
+        let v = self.eskf.v;
+        let speed = libm::hypot(v.x, v.y);
+        if speed > 1.0 {
+            let std = max_horizontal_std(&self.eskf.vel_cov_enu()) / speed;
+            (libm::atan2(v.y, v.x), std.min(core::f64::consts::PI))
+        } else {
+            let last = self.last_solution.yaw_enu_rad as f64;
+            (last, core::f64::consts::PI)
+        }
+    }
+
     fn observability_mask(&self) -> u32 {
         let mut m = observability::HAS_MOCK_FLAG;
         if self.cfg.capability_tier != CapabilityTier::PvtOnly {
@@ -937,6 +1148,21 @@ impl GekkZeroEngine {
     pub fn last_solution(&self) -> &PositionSolution {
         &self.last_solution
     }
+}
+
+/// Exchange the reference `(vector, gain)` for a new one once it is about a second old. Returns the
+/// old one and its age in seconds, unless a change since then would say little.
+fn since_last(
+    reference: &mut Option<(Vec3, Gain)>,
+    now: Vec3,
+    gain: Gain,
+) -> Option<(Vec3, Gain, f64)> {
+    let age_s = |then: &Gain| gain.mono_ns.saturating_sub(then.mono_ns) as f64 * 1e-9;
+    if reference.is_some_and(|(_, then)| age_s(&then) < 0.8) {
+        return None;
+    }
+    let (last, then) = reference.replace((now, gain))?;
+    (age_s(&then) <= 5.0).then(|| (last, then, age_s(&then)))
 }
 
 /// Hosts report a missing accuracy as `0` (Android), a negative number (iOS) or NaN. Each of them
@@ -1071,7 +1297,11 @@ mod tests {
 
     #[test]
     fn degraded_multipath_disguised_carryoff_trips_layer4_cusum() {
-        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        // 5 s of even driving do not reveal how the phone is mounted.
+        let mut eng = GekkZeroEngine::new(EngineConfig {
+            mount: Some(Quat::IDENTITY),
+            ..EngineConfig::default()
+        });
         let origin = EnuOrigin::new(25.20, 55.27, -17.2);
         let mut t = 1_000_000_000u64;
         // Nominal 5 s warm-up
@@ -1163,10 +1393,14 @@ mod tests {
         }
     }
 
+    fn test_origin() -> EnuOrigin {
+        EnuOrigin::new(25.20, 55.27, -17.2)
+    }
+
     /// Genuine fix of a car `east_m` east of the origin, heading east at 20 m/s.
     fn east_fix(mono_ns: u64, east_m: f64) -> GnssFix {
         let (lat_deg, lon_deg, alt_ellipsoid_m) =
-            EnuOrigin::new(25.20, 55.27, -17.2).enu_to_lla(Vec3::new(east_m, 0.0, 0.0));
+            test_origin().enu_to_lla(Vec3::new(east_m, 0.0, 0.0));
         GnssFix {
             mono_ns,
             utc_ns: mono_ns,
@@ -1185,7 +1419,7 @@ mod tests {
     }
 
     fn east_m(sol: &PositionSolution) -> f64 {
-        EnuOrigin::new(25.20, 55.27, -17.2)
+        test_origin()
             .lla_to_enu(sol.lat_deg, sol.lon_deg, sol.alt_ellipsoid_m)
             .x
     }
@@ -1524,39 +1758,82 @@ mod tests {
     struct Trip {
         eng: GekkZeroEngine,
         k: u64,
-        east: f64,
+        position: Vec3,
         speed: f64,
+        yaw: f64,
+        turn_rate: f64,
+        /// From the phone's to the car's axes.
+        mount: Quat,
+        /// Someone moves the phone (rad/s in its own axes).
+        handling: Vec3,
         /// What the receiver claims on top of the truth.
         spoofed_speed: f64,
         gnss: bool,
+        fixes_per_s: u64,
+        has_velocity: bool,
     }
 
     impl Trip {
         fn new(speed: f64) -> Self {
             Self {
-                eng: GekkZeroEngine::new(EngineConfig::default()),
+                eng: GekkZeroEngine::new(Self::config()),
                 k: 0,
-                east: 0.0,
+                position: Vec3::ZERO,
                 speed,
+                yaw: 0.0,
+                turn_rate: 0.0,
+                mount: Quat::IDENTITY,
+                handling: Vec3::ZERO,
                 spoofed_speed: 0.0,
                 gnss: true,
+                fixes_per_s: 1,
+                has_velocity: true,
             }
+        }
+
+        /// The simulated phone rides on the rear axle.
+        fn config() -> EngineConfig {
+            let mut cfg = EngineConfig::default();
+            cfg.eskf.lever_arm_vp_v = Vec3::ZERO;
+            cfg
+        }
+
+        fn mounted(speed: f64, mount: Quat) -> Self {
+            Self {
+                mount,
+                ..Self::new(speed)
+            }
+        }
+
+        fn velocity(&self, speed: f64) -> Vec3 {
+            Vec3::new(libm::cos(self.yaw), libm::sin(self.yaw), 0.0).scale(speed)
         }
 
         /// Drive `seconds` at a constant acceleration; `check` sees every solution.
         fn drive(&mut self, seconds: f64, accel: f64, mut check: impl FnMut(&PositionSolution)) {
             for _ in 0..libm::round(seconds * 100.0) as u64 {
-                self.east += self.speed * 0.01 + 0.5 * accel * 0.0001;
+                self.position =
+                    self.position + self.velocity(self.speed * 0.01 + 0.5 * accel * 0.0001);
                 self.speed += accel * 0.01;
+                self.yaw += self.turn_rate * 0.01;
+                self.mount = self.mount.mul(Quat::exp(self.handling.scale(0.01)));
                 let t = T0 + self.k * TICK;
-                let mut imu = level_imu(t);
                 // Idling engine
                 let hum = 0.05 * libm::sin(self.k as f64 * 2.4);
-                imu.accel_mps2 = [accel + hum, hum, 9.7897 + hum];
+                let force = Vec3::new(accel, self.speed * self.turn_rate, 9.7897);
+                let to_phone = self.mount.conj().to_mat3();
+                let turn = to_phone.mul_vec(Vec3::new(0.0, 0.0, self.turn_rate));
+                let mut imu = level_imu(t);
+                imu.accel_mps2 = (to_phone.mul_vec(force) + Vec3::new(hum, hum, hum)).to_array();
+                imu.gyro_rad_s = (turn + self.handling).to_array();
                 self.eng.push_event(SensorEvent::Imu(imu));
-                if self.gnss && self.k % 100 == 0 {
-                    let mut fix = east_fix(t, self.east);
-                    fix.vel_enu_mps[0] = (self.speed + self.spoofed_speed) as f32;
+                if self.gnss && self.k % (100 / self.fixes_per_s) == 0 {
+                    let mut fix = east_fix(t, 0.0);
+                    (fix.lat_deg, fix.lon_deg, fix.alt_ellipsoid_m) =
+                        test_origin().enu_to_lla(self.position);
+                    let v = self.velocity(self.speed + self.spoofed_speed);
+                    fix.vel_enu_mps = [v.x as f32, v.y as f32, 0.0];
+                    fix.has_velocity = self.has_velocity;
                     self.eng.push_event(SensorEvent::Gnss(fix));
                 }
                 self.k += 1;
@@ -1566,6 +1843,33 @@ mod tests {
 
         fn speed_error(&self, sol: &PositionSolution) -> f64 {
             f64::from(sol.vel_enu_mps[0]) - self.speed
+        }
+
+        fn heading_error(&self) -> f64 {
+            wrap_pi(f64::from(self.eng.last_solution().yaw_enu_rad) - self.yaw).abs()
+        }
+
+        fn mount_error(&self) -> f64 {
+            assert!(self.eng.eskf.heading_known && self.eng.eskf.mount_known);
+            let q = self.mount.conj().mul(self.eng.eskf.q_vp);
+            2.0 * libm::acos(q.w.abs().min(1.0))
+        }
+
+        /// Acceleration (m/s²) that the levelling error of the filter feigns.
+        fn tilt_error(&self) -> f64 {
+            let up = self
+                .mount
+                .conj()
+                .to_mat3()
+                .mul_vec(Vec3::new(0.0, 0.0, 9.79));
+            let [x, y] = self.eng.eskf.level_accel(up);
+            libm::hypot(x, y)
+        }
+
+        fn horizontal_error(&self) -> f64 {
+            let sol = self.eng.last_solution();
+            let p = test_origin().lla_to_enu(sol.lat_deg, sol.lon_deg, sol.alt_ellipsoid_m);
+            libm::hypot(p.x - self.position.x, p.y - self.position.y)
         }
     }
 
@@ -1691,8 +1995,10 @@ mod tests {
     /// A traffic jam in a tunnel: each stop resets the speed error.
     #[test]
     fn stops_are_found_without_gnss() {
-        let mut trip = Trip::new(15.0);
-        trip.drive(30.0, 0.0, |_| {});
+        let mut trip = Trip::new(0.0);
+        trip.drive(10.0, 0.0, |_| {});
+        trip.drive(10.0, 1.5, |_| {});
+        trip.drive(20.0, 0.0, |_| {});
         trip.gnss = false;
         for _ in 0..8 {
             trip.drive(trip.speed / 1.5, -1.5, |_| {});
@@ -1701,6 +2007,144 @@ mod tests {
             assert_eq!(trip.eng.last_solution().nav_mode, NavMode::StationaryZupt);
             trip.drive(8.0, 1.0, |_| {});
             assert!(trip.speed_error(trip.eng.last_solution()).abs() < 0.5);
+        }
+    }
+
+    /// Portrait and landscape in a holder that faces the driver, flat but askew, in a cup holder.
+    fn mountings() -> [Quat; 4] {
+        let facing_driver = Quat::from_mat3(Mat3([
+            [0.0, 0.0, -1.0], // The back of the phone points forward,
+            [-1.0, 0.0, 0.0], // its right side to the right,
+            [0.0, 1.0, 0.0],  // its top up.
+        ]));
+        let roll = |angle: f64| Quat::exp(Vec3::new(angle, 0.0, 0.0));
+        [
+            facing_driver,
+            roll(1.5).mul(facing_driver),
+            Quat::from_yaw(2.4),
+            Quat::exp(Vec3::new(0.0, -0.5, 0.0)).mul(Quat::from_yaw(-1.9)),
+        ]
+    }
+
+    #[test]
+    fn any_mounting_is_found_and_carries_through_a_tunnel() {
+        for mount in mountings() {
+            let mut trip = Trip::mounted(8.0, mount);
+            trip.yaw = 1.0;
+            trip.drive(5.0, 0.0, |_| {});
+            // Until then the course is the best guess.
+            assert!(!trip.eng.eskf.mount_known);
+            assert!(trip.heading_error() < 0.05, "{}", trip.heading_error());
+            trip.drive(5.0, 1.5, assert_nominal);
+            trip.drive(10.0, 0.0, assert_nominal);
+            trip.turn_rate = -0.2;
+            trip.drive(8.0, 0.0, assert_nominal);
+            trip.turn_rate = 0.0;
+            trip.drive(40.0, 0.0, assert_nominal);
+            assert!(trip.mount_error() < 0.05, "{}", trip.mount_error());
+            assert!(trip.heading_error() < 0.05, "{}", trip.heading_error());
+
+            trip.gnss = false;
+            trip.drive(5.0, 0.0, |_| {});
+            trip.turn_rate = 0.2;
+            trip.drive(8.0, 0.0, |_| {});
+            trip.turn_rate = 0.0;
+            trip.drive(17.0, 0.0, |_| {});
+            // 460 m, with a bend
+            assert!(trip.horizontal_error() < 5.0, "{}", trip.horizontal_error());
+            assert!(trip.heading_error() < 0.05, "{}", trip.heading_error());
+        }
+    }
+
+    #[test]
+    fn a_parked_start_tells_nothing_until_the_car_moves() {
+        for mount in mountings() {
+            let mut trip = Trip::mounted(0.0, mount);
+            trip.drive(1.0, 0.0, |_| {});
+            trip.drive(30.0, 0.0, assert_nominal);
+            assert!(!trip.eng.eskf.heading_known);
+            trip.drive(8.0, 1.5, assert_nominal);
+            trip.drive(5.0, 0.0, assert_nominal);
+            assert!(trip.mount_error() < 0.05, "{}", trip.mount_error());
+        }
+    }
+
+    #[test]
+    fn the_heading_is_found_with_any_receiver() {
+        for (fixes_per_s, has_velocity) in [(1, false), (5, true), (10, true), (10, false)] {
+            let mut trip = Trip::mounted(8.0, mountings()[1]);
+            trip.fixes_per_s = fixes_per_s;
+            trip.has_velocity = has_velocity;
+            trip.yaw = -2.0;
+            trip.drive(15.0, 0.0, |_| {});
+            trip.drive(5.0, 2.0, |_| {});
+            trip.drive(5.0, -2.0, |_| {});
+            trip.drive(20.0, 0.0, |_| {});
+            assert!(trip.tilt_error() < 0.05, "{}", trip.tilt_error());
+            assert!(trip.mount_error() < 0.05, "{}", trip.mount_error());
+        }
+    }
+
+    /// An even acceleration must not pass for a levelling error.
+    #[test]
+    fn a_pull_away_right_after_the_first_fix_keeps_the_level() {
+        for mount in mountings() {
+            let mut trip = Trip::mounted(3.0, mount);
+            trip.drive(4.0, 0.0, |_| {});
+            for _ in 0..12 {
+                trip.drive(1.0, 1.7, assert_nominal);
+                assert!(trip.tilt_error() < 0.05, "{}", trip.tilt_error());
+            }
+            assert!(trip.eng.eskf.heading_known);
+        }
+    }
+
+    #[test]
+    fn a_phone_that_was_picked_up_or_turned_is_no_attack() {
+        let picked_up = Vec3::new(0.8, -0.6, 0.5);
+        let turned = Vec3::new(0.0, 0.3, 0.0);
+        for (handling, seconds) in [(picked_up, 2.0), (turned, 3.0)] {
+            let mut trip = Trip::mounted(5.0, mountings()[0]);
+            trip.drive(10.0, 0.0, |_| {});
+            trip.drive(8.0, 1.5, assert_nominal);
+            trip.drive(7.0, -1.5, assert_nominal);
+            trip.drive(8.0, 0.0, assert_nominal);
+            let before = trip.mount;
+            assert!(trip.mount_error() < 0.05, "{}", trip.mount_error());
+            trip.handling = handling;
+            trip.drive(seconds, 0.0, assert_nominal);
+            trip.handling = Vec3::ZERO;
+            // It may not lie still at once.
+            trip.drive(1.0, 0.0, assert_nominal);
+            if handling.norm() > 0.65 {
+                assert!(!trip.eng.eskf.mount_known);
+            }
+            // On a curve the front of a car moves elsewhere than its axis points.
+            trip.turn_rate = 0.15;
+            trip.drive(5.0, 0.0, assert_nominal);
+            if handling.norm() > 0.65 {
+                assert!(!trip.eng.eskf.mount_known);
+            }
+            trip.turn_rate = 0.0;
+            trip.drive(15.0, 0.0, assert_nominal);
+            assert!(trip.mount.conj().mul(before).w.abs() < 0.95);
+            assert!(trip.mount_error() < 0.08, "{}", trip.mount_error());
+        }
+    }
+
+    #[test]
+    fn a_configured_mounting_gives_the_heading_at_once() {
+        for mount in mountings() {
+            let mut trip = Trip::mounted(15.0, mount);
+            trip.eng = GekkZeroEngine::new(EngineConfig {
+                mount: Some(mount),
+                ..Trip::config()
+            });
+            trip.yaw = 2.0;
+            trip.drive(5.0, 0.0, |_| {});
+            assert!(trip.mount_error() < 0.05, "{}", trip.mount_error());
+            assert!(trip.heading_error() < 0.05, "{}", trip.heading_error());
+            trip.drive(30.0, 0.0, assert_nominal);
         }
     }
 }

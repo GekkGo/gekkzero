@@ -184,20 +184,18 @@ fn lost_samples_are_counted() {
 }
 
 #[test]
-fn vehicle_speed_bounds_the_velocity_during_an_outage() {
+fn vehicle_speed_replaces_gnss_during_an_outage() {
+    // The last fix says 20 m/s. Meanwhile the car has slowed down to 15 m/s.
     let speed_after_outage = |with_odometer: bool| {
         let eng = Engine::new();
         eng.gnss(fix(T0));
         for k in 0..1_000 {
             let mono_ns = T0 + k * 10_000_000;
-            // An accelerometer bias of 0.3 m/s^2 along the direction of travel.
-            let mut s = imu(mono_ns);
-            s.accel_mps2[0] = 0.3;
-            eng.imu(s);
+            eng.imu(imu(mono_ns));
             if with_odometer && k % 10 == 0 {
                 let sample = SpeedSample {
                     mono_ns,
-                    speed_mps: 20.0,
+                    speed_mps: 15.0,
                     std_mps: 0.3,
                 };
                 assert_eq!(eng.speed(sample), GEKKZERO_OK);
@@ -207,8 +205,8 @@ fn vehicle_speed_bounds_the_velocity_during_an_outage() {
         eng.flush(T0 + 10_000_000_000).vel_enu_mps[0]
     };
     let (without, with) = (speed_after_outage(false), speed_after_outage(true));
-    assert!((without - 20.0).abs() > 2.0, "{without}");
-    assert!((with - 20.0).abs() < 0.5, "{with}");
+    assert!((without - 20.0).abs() < 1.0, "{without}");
+    assert!((with - 15.0).abs() < 0.5, "{with}");
 }
 
 #[test]
