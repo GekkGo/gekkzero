@@ -18,13 +18,16 @@
  *   while the device sleeps: CLOCK_BOOTTIME, Android elapsedRealtimeNanos(), iOS
  *   mach_continuous_time() converted to ns.
  * - Stamp samples with the time they were measured, not the time they were delivered. They may be
- *   pushed up to 60 ms out of order.
+ *   pushed up to 60 ms out of order. A GNSS fix may come up to 10 s late, it counts for its own time.
  * - A sample stamped more than 1 s ahead of now_mono_ns is discarded by the next step or flush. An
  *   IMU sample not newer than the last one processed is ignored.
+ * - If now_mono_ns goes back by more than 1 s (a reboot, another recording), the engine starts afresh.
  *
  * Frames and units
  * - World = ENU, vehicle body = FLU (REP-103), IMU samples in the phone frame. The accelerometer
  *   reads +9.8 m/s^2 on the axis pointing up when at rest (iOS reports the opposite sign, in g).
+ * - The phone may be mounted in any direction. The engine finds out which one while the car speeds up,
+ *   brakes or turns, and again after somebody has moved the phone.
  * - SI units and degrees as named in the fields. Pressure is in Pa: Android and iOS report hPa and
  *   kPa, and a value outside 30000..120000 is refused.
  * - AGC follows the AOSP sign: more negative `agc_level_db` = higher RF input power.
@@ -192,7 +195,7 @@ typedef struct {
 typedef struct {
     uint64_t mono_ns;
     double speed_mps;             /* negative in reverse; skip the sample if the sign is unknown */
-    double std_mps;               /* 1-sigma, must be > 0 */
+    double std_mps;               /* 1-sigma. 0 and NAN mean "not reported": 2 m/s is assumed */
 } GekkZeroSpeedSample;
 
 /* Coarse network position (cell or Wi-Fi). Only used to cross-check GNSS, never as a position. */
@@ -217,15 +220,15 @@ typedef struct {
     double alt_msl_m;
     double cov_enu_m2[9];         /* position covariance, row-major */
     float vel_enu_mps[3];
-    float yaw_enu_rad;            /* counter-clockwise from east */
-    float bearing_true_deg;       /* clockwise from true north, 0..360 */
-    float yaw_std_rad;
+    float yaw_enu_rad;            /* heading of the car, counter-clockwise from east */
+    float bearing_true_deg;       /* the same, clockwise from true north, 0..360 */
+    float yaw_std_rad;            /* 1-sigma, up to pi while the heading is unknown */
     float hpl_m;                  /* horizontal and vertical protection levels */
     float vpl_m;
     uint8_t hpl_is_overbound;     /* 1 only while NOMINAL, and never on GEKKZERO_TIER_PVT_ONLY */
     float integrity_confidence;   /* 0..1 */
     float spoof_score;            /* 0..1 */
-    uint32_t matched_tile_id;     /* map matching fields are 0 for now */
+    uint32_t matched_tile_id;     /* this and the next three are 0: map matching is not connected yet */
     uint32_t matched_edge_id;
     float edge_progress_m;
     int8_t deck_layer;
