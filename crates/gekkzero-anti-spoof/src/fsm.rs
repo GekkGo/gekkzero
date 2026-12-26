@@ -113,6 +113,14 @@ impl TrustFsm {
         self.last_gnss_ns = mono_ns;
     }
 
+    /// Dead reckoning was lost and starts afresh from a signal that still has to prove itself.
+    pub fn notify_restarted(&mut self, mono_ns: u64) {
+        self.state = IntegrityState::RecoveryAcquisition;
+        self.recovery_start_ns = mono_ns;
+        self.suspect_streak = Streak::NONE;
+        self.clear_streak = Streak::NONE;
+    }
+
     pub fn on_tick(&mut self, now_ns: u64) -> TrustAction {
         if self.state != IntegrityState::Uninit
             && self.state != IntegrityState::ConfirmedSpoof

@@ -40,6 +40,14 @@ const MAX_SIDEWAYS_ERROR_MPS2: f64 = 1.2;
 const MAX_SIDEWAYS_FIXES: u8 = 3;
 /// GNSS speed (m/s) that a standing car may show.
 const MAX_SPEED_ERROR_AT_REST: f64 = 0.8;
+/// Phone sensors cannot tell for longer than this that GNSS is wrong.
+const MAX_REJECTION_NS: u64 = 300_000_000_000;
+/// After a longer pause than this GNSS has not been contradicted all along, but absent.
+const MAX_FIX_PAUSE_NS: u64 = 10_000_000_000;
+/// No vehicle on the ground moves faster (m/s).
+const MAX_SPEED: f64 = 100.0;
+/// Position uncertainty (m) once dead reckoning is lost.
+const LOST_STD_M: f64 = 1_000.0;
 /// The local tangent plane follows the vehicle once it is this far from the plane's origin.
 const RECENTRE_M: f64 = 1_000.0;
 /// Assumed when a host reports an accuracy as unavailable.
@@ -110,6 +118,8 @@ pub struct GekkZeroEngine {
     sideways_fixes: u8,
     last_gnss_ns: u64,
     velocity_delay: VelocityDelay,
+    /// Since when GNSS has been arriving without being trusted.
+    rejected_since_ns: Option<u64>,
     /// `(mono_ns, utc_ns)` of the last trusted fix.
     utc_anchor: Option<(u64, u64)>,
     last_gyro: Vec3,
@@ -156,6 +166,7 @@ impl GekkZeroEngine {
             sideways_fixes: 0,
             last_gnss_ns: 0,
             velocity_delay: VelocityDelay::new(),
+            rejected_since_ns: None,
             utc_anchor: None,
             last_gyro: Vec3::ZERO,
             last_accel: Vec3::new(0.0, 0.0, 9.7897),
@@ -760,47 +771,26 @@ impl GekkZeroEngine {
                 self.last_solution = self.build_solution(epoch_ns, false);
                 return;
             }
-            let origin = EnuOrigin::new(g.lat_deg, g.lon_deg, g.alt_ellipsoid_m);
-            self.origin = Some(origin);
-            let vel = if g.has_velocity {
-                Vec3::new(
-                    g.vel_enu_mps[0] as f64,
-                    g.vel_enu_mps[1] as f64,
-                    g.vel_enu_mps[2] as f64,
-                )
-            } else {
-                Vec3::ZERO
-            };
-            let level = if self.motion_cue.smooth_accel().norm() > 1.0 {
-                self.motion_cue.smooth_accel()
-            } else {
-                self.last_accel
-            };
-            self.set_latitude(g.lat_deg);
-            let late_s = (epoch_ns - g.mono_ns) as f64 * 1e-9;
-            self.eskf.initialize(
-                vel.scale(late_s),
-                vel,
-                Quat::from_accel_and_yaw(level, 0.0),
-                self.cfg.mount.unwrap_or(Quat::IDENTITY),
-            );
-            self.eskf.forget_heading();
-            self.eskf.mount_known = self.cfg.mount.is_some();
-            self.eskf.set_initial_accuracy(
-                g.h_acc_m.max(2.0) as f64,
-                g.v_acc_m.max(4.0) as f64,
-                g.has_velocity.then_some(g.speed_acc_mps.max(0.5) as f64),
-            );
-            self.state_ns = epoch_ns;
-            self.last_gnss_ns = g.mono_ns;
-            self.restart_history();
-            self.use_course();
+            self.start_at(g, epoch_ns);
             self.anchor_utc(g);
-            self.anchor_baro(epoch_ns);
-            self.shadow.sync_from(&self.eskf);
             self.fsm.notify_initialized(epoch_ns);
             self.last_solution = self.build_solution(epoch_ns, false);
             return;
+        }
+
+        if g.mono_ns.saturating_sub(self.last_gnss_ns) > MAX_FIX_PAUSE_NS {
+            self.rejected_since_ns = None;
+        }
+        if self.is_lost(epoch_ns) {
+            self.start_at(g, epoch_ns);
+            // Nor is this signal proven: say so until it has served its time.
+            self.eskf
+                .reset_position(self.eskf.p, Mat3::IDENTITY.scale(LOST_STD_M * LOST_STD_M));
+            self.fsm.notify_restarted(epoch_ns);
+            self.anti_spoof.reset_cusum();
+            self.forget_recovery();
+            self.rejected_since_ns = Some(epoch_ns);
+            self.pending_continuity_break = true;
         }
 
         let origin = self.origin.unwrap();
@@ -933,6 +923,10 @@ impl GekkZeroEngine {
         let suppress_teleport = self.fsm.should_suppress_raw_pos_gate() && fix1_plausible;
         let suppress_pos_nis = self.fsm.should_suppress_pos_nis_for_recovery()
             && (!self.fsm.should_suppress_raw_pos_gate() || fix1_plausible);
+        if self.fsm.state == IntegrityState::JammedDenied {
+            // The signal was lost again. The guard needs displacements over an unbroken recovery.
+            self.forget_recovery();
+        }
         // Incremental AND cumulative displacement guard during non-spoof tunnel/jam recovery (RFC §5.3).
         let mut next_accum_ins_xy = self.recovery_accum_ins_xy;
         let recovery_disp_mismatch = if suppress_pos_nis && !suppress_teleport {
@@ -1036,6 +1030,7 @@ impl GekkZeroEngine {
 
         match action.state {
             IntegrityState::Nominal | IntegrityState::DegradedMultipath => {
+                self.rejected_since_ns = None;
                 if self.eskf.heading_known {
                     self.learn_delay(g);
                 } else {
@@ -1043,7 +1038,10 @@ impl GekkZeroEngine {
                 }
                 self.use_course();
             }
-            _ => self.aligner = HeadingAligner::new(),
+            _ => {
+                self.rejected_since_ns.get_or_insert(epoch_ns);
+                self.aligner = HeadingAligner::new();
+            }
         }
 
         // Snapshot `recovery_prev_pair` AFTER `update_gnss_vel` so `P_pv` position shifts never
@@ -1057,9 +1055,7 @@ impl GekkZeroEngine {
             }
             self.recovery_prev_pair = Some((g.mono_ns, meas_enu, self.eskf.p));
         } else {
-            self.recovery_prev_pair = None;
-            self.recovery_start_meas = None;
-            self.recovery_accum_ins_xy = [0.0; 2];
+            self.forget_recovery();
         }
 
         if action.adapt_baselines {
@@ -1076,6 +1072,71 @@ impl GekkZeroEngine {
         }
 
         self.last_solution = self.build_solution(epoch_ns, continuity_break);
+    }
+
+    /// Start dead reckoning at a fix, with nothing else known.
+    fn start_at(&mut self, g: &GnssFix, epoch_ns: u64) {
+        let origin = EnuOrigin::new(g.lat_deg, g.lon_deg, g.alt_ellipsoid_m);
+        if let Some(old) = self.origin.replace(origin) {
+            self.anti_spoof.change_frame(|p| {
+                let (lat, lon, alt) = old.enu_to_lla(p);
+                origin.lla_to_enu(lat, lon, alt)
+            });
+        }
+        let vel = if g.has_velocity {
+            Vec3::new(
+                g.vel_enu_mps[0] as f64,
+                g.vel_enu_mps[1] as f64,
+                g.vel_enu_mps[2] as f64,
+            )
+        } else {
+            Vec3::ZERO
+        };
+        let level = if self.motion_cue.smooth_accel().norm() > 1.0 {
+            self.motion_cue.smooth_accel()
+        } else {
+            self.last_accel
+        };
+        let (tco_ba, tco_bg) = (self.eskf.tco_ba, self.eskf.tco_bg);
+        self.eskf = FejEskf::new(self.eskf.cfg);
+        (self.eskf.tco_ba, self.eskf.tco_bg) = (tco_ba, tco_bg);
+        self.set_latitude(g.lat_deg);
+        let late_s = (epoch_ns - g.mono_ns) as f64 * 1e-9;
+        self.eskf.initialize(
+            vel.scale(late_s),
+            vel,
+            Quat::from_accel_and_yaw(level, 0.0),
+            self.cfg.mount.unwrap_or(Quat::IDENTITY),
+        );
+        self.eskf.forget_heading();
+        self.eskf.mount_known = self.cfg.mount.is_some();
+        self.eskf.set_initial_accuracy(
+            g.h_acc_m.max(2.0) as f64,
+            g.v_acc_m.max(4.0) as f64,
+            g.has_velocity.then_some(g.speed_acc_mps.max(0.5) as f64),
+        );
+        self.state_ns = epoch_ns;
+        self.last_gnss_ns = g.mono_ns;
+        self.restart_history();
+        self.use_course();
+        self.anchor_baro(epoch_ns);
+        self.sync_shadows();
+    }
+
+    /// Whether dead reckoning is too old or too far off to contradict GNSS any longer.
+    fn is_lost(&self, epoch_ns: u64) -> bool {
+        let Some(since) = self.rejected_since_ns else {
+            return false;
+        };
+        let speed = libm::hypot(self.eskf.v.x, self.eskf.v.y);
+        let flies = (self.context_flags & context_flags::AIRBORNE_CABIN) != 0;
+        epoch_ns.saturating_sub(since) > MAX_REJECTION_NS || (speed > MAX_SPEED && !flies)
+    }
+
+    fn forget_recovery(&mut self) {
+        self.recovery_prev_pair = None;
+        self.recovery_start_meas = None;
+        self.recovery_accum_ins_xy = [0.0; 2];
     }
 
     fn anchor_utc(&mut self, g: &GnssFix) {
@@ -2045,6 +2106,70 @@ mod tests {
         }
     }
 
+    /// Wrong headings used to end in an accusation for good, with a car at 1000 m/s.
+    #[test]
+    fn a_wrong_heading_is_overcome() {
+        for error in [1.0, 2.0, 3.0] {
+            let mut trip = Trip::new(15.0);
+            for accel in [0.0, -2.0, 0.0, 2.0, 0.0] {
+                trip.drive(6.0, accel, |_| {});
+            }
+            assert!(trip.heading_error() < 0.05, "{}", trip.heading_error());
+            trip.eng.eskf.q_np = Quat::from_yaw(error).mul(trip.eng.eskf.q_np);
+            let (mut accused, mut longest) = (0, 0);
+            for (accel, turn_rate) in [(-1.5, 0.0), (0.0, 0.2), (1.5, 0.0), (0.0, 0.0)].repeat(10) {
+                trip.turn_rate = turn_rate;
+                trip.drive(7.0, accel, |sol| {
+                    let trusted = sol.integrity == IntegrityState::Nominal;
+                    accused = if trusted { 0 } else { accused + 1 };
+                    longest = longest.max(accused);
+                });
+            }
+            assert!(longest > 0 && longest < 25_000, "{longest}");
+            assert_nominal(trip.eng.last_solution());
+            assert!(trip.heading_error() < 0.05, "{}", trip.heading_error());
+            assert!(trip.horizontal_error() < 3.0, "{}", trip.horizontal_error());
+        }
+    }
+
+    /// After minutes of dead reckoning a phone is lost itself, and GNSS may be right.
+    #[test]
+    fn an_accusation_does_not_last_for_ever() {
+        let mut trip = Trip::new(0.0);
+        trip.drive(20.0, 0.0, |_| {});
+        // A car that was towed, or a deception that will not end.
+        trip.position = Vec3::new(3_000.0, 0.0, 0.0);
+        let mut trusted_s = 0;
+        for s in 0..350 {
+            trip.drive(1.0, 0.0, |_| {});
+            let trusted = trip.eng.last_solution().integrity == IntegrityState::Nominal;
+            assert!(!trusted || s > 300, "{s}");
+            trusted_s += u32::from(trusted);
+        }
+        assert!(trusted_s > 0);
+        assert!(trip.horizontal_error() < 3.0, "{}", trip.horizontal_error());
+    }
+
+    /// The last fix before a tunnel is often a jammed one.
+    #[test]
+    fn a_long_tunnel_is_no_reason_to_start_again() {
+        let mut trip = Trip::new(15.0);
+        for accel in [0.0, -2.0, 0.0, 2.0, 0.0] {
+            trip.drive(6.0, accel, |_| {});
+        }
+        trip.radio = Some((34.0, 0.0));
+        trip.drive(3.0, 0.0, assert_nominal);
+        trip.radio = Some((14.0, -15.0));
+        trip.drive(2.0, 0.0, |_| {});
+        assert_eq!(trip.eng.fsm.state, IntegrityState::JammedDenied);
+        trip.gnss = false;
+        trip.drive(310.0, 0.0, |_| {});
+        trip.gnss = true;
+        trip.radio = Some((34.0, 0.0));
+        trip.drive(2.0, 0.0, |_| {});
+        assert!(trip.eng.eskf.heading_known);
+    }
+
     #[test]
     fn a_new_receiver_gain_is_not_an_attack() {
         for step_db in [-1.6, -2.0, -4.0] {
@@ -2056,6 +2181,19 @@ mod tests {
                 trip.drive(10.0, accel, assert_nominal);
             }
         }
+    }
+
+    #[test]
+    fn a_signal_that_flickers_at_the_tunnel_exit_is_not_an_attack() {
+        let mut trip = Trip::new(20.0);
+        trip.drive(20.0, 0.0, |_| {});
+        for (gnss, seconds) in [(false, 40.0), (true, 3.0), (false, 6.0), (true, 10.0)] {
+            trip.gnss = gnss;
+            trip.drive(seconds, 0.0, |sol| {
+                assert!(sol.integrity != IntegrityState::SuspectSpoof, "{sol:?}");
+            });
+        }
+        assert_nominal(trip.eng.last_solution());
     }
 
     /// While the car accelerates, the first fix finds a phone that seems to lean back by 12°.
