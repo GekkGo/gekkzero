@@ -10,4 +10,4 @@
 
 /*.wasm
   Content-Type: application/wasm
-  Cache-Control: public, max-age=3600, must-revalidate
+  Cache-Control: public, no-cache
