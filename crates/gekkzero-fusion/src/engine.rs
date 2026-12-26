@@ -68,6 +68,22 @@ const RECENTRE_M: f64 = 1_000.0;
 const UNKNOWN_POS_ACC_M: f32 = 50.0;
 const UNKNOWN_SPEED_ACC_MPS: f32 = 2.0;
 
+/// Climbs by GNSS and by barometer are compared over one to two such intervals.
+const HEIGHT_PAIR_NS: u64 = 60_000_000_000;
+/// Relative error (1σ) of a climb by barometer when the outside temperature is a guess.
+const BARO_SCALE_ERROR: f64 = 0.05;
+/// The height of GNSS stays wrong for minutes, and by more than receivers admit.
+const HEIGHT_ERROR_SCALE: f64 = 1.5;
+
+/// Heights of a trusted fix and of the barometer at the same time.
+#[derive(Clone, Copy, Debug)]
+struct HeightPair {
+    mono_ns: u64,
+    gnss_h: f64,
+    gnss_var: f64,
+    baro_h: f64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct EngineConfig {
     pub capability_tier: CapabilityTier,
@@ -151,7 +167,8 @@ pub struct GekkZeroEngine {
     last_gyro: Vec3,
     last_accel: Vec3,
     last_baro_rel_h: Option<(u64, f64)>, // (mono_ns, rel_h)
-    last_gnss_alt_for_baro: Option<(u64, f64, f64)>, // (mono_ns, gnss_alt, baro_rel_h_at_gnss)
+    /// Heights to compare with: the pair in use and the next one, half as old.
+    height_pairs: Option<[HeightPair; 2]>,
     last_constraint_ns: u64,
     pending_raw_ev: Option<(u64, DetectorEvidence)>,
     pending_continuity_break: bool,
@@ -202,7 +219,7 @@ impl GekkZeroEngine {
             last_gyro: Vec3::ZERO,
             last_accel: Vec3::new(0.0, 0.0, 9.7897),
             last_baro_rel_h: None,
-            last_gnss_alt_for_baro: None,
+            height_pairs: None,
             last_constraint_ns: 0,
             pending_raw_ev: None,
             pending_continuity_break: false,
@@ -344,7 +361,7 @@ impl GekkZeroEngine {
     fn anchor_baro(&mut self, mono_ns: u64) {
         // Heights over the old reference must not be compared with later ones.
         self.last_baro_rel_h = None;
-        self.last_gnss_alt_for_baro = None;
+        self.height_pairs = None;
         // Only once a real unblanked sample has arrived (fixes Audit #14!).
         if self.baro.has_sample() && !self.baro.is_blanked(mono_ns) {
             self.baro
@@ -983,21 +1000,19 @@ impl GekkZeroEngine {
             None
         };
 
-        // Barometer vertical-rate cross-check over `[prev_t, g.mono_ns]` with true propagated
-        // GNSS vertical-diff uncertainty `sqrt(2*v_sig² + 1) / dt_s` (rejects stale baro > 2.0 s).
-        let baro_z_score = match (self.last_baro_rel_h, self.last_gnss_alt_for_baro) {
-            (Some((b_ns, rel_h_now)), Some((prev_t, prev_alt, prev_baro_h)))
-                if g.mono_ns.saturating_sub(b_ns) <= 2_000_000_000 =>
+        let gnss_h_var = HEIGHT_ERROR_SCALE * HEIGHT_ERROR_SCALE * r_pos.0[2][2];
+        // Barometer cross-check of the height gained since the reference pair. Between two successive
+        // fixes a slow climb would hide in their noise.
+        let baro_z_score = match (self.last_baro_rel_h, self.height_pairs) {
+            (Some((b_ns, baro_h)), Some([then, _]))
+                if g.mono_ns.saturating_sub(b_ns) <= 2_000_000_000
+                    && g.mono_ns.saturating_sub(then.mono_ns) <= MAX_REJECTION_NS =>
             {
-                let dt_s = (g.mono_ns.saturating_sub(prev_t)) as f64 * 1e-9;
-                if (0.8..10.0).contains(&dt_s) {
-                    let gnss_vrate = (g.alt_ellipsoid_m - prev_alt) / dt_s;
-                    let baro_vrate = (rel_h_now - prev_baro_h) / dt_s;
-                    let sigma_vrate = libm::sqrt(2.0 * v_sig * v_sig + 1.0) / dt_s;
-                    Some((gnss_vrate - baro_vrate) / sigma_vrate.max(1.0))
-                } else {
-                    None
-                }
+                let baro_climb = baro_h - then.baro_h;
+                let gnss_climb = g.alt_ellipsoid_m - then.gnss_h;
+                let scale_error = BARO_SCALE_ERROR * baro_climb;
+                let var = gnss_h_var + then.gnss_var + 1.0 + scale_error * scale_error;
+                Some((gnss_climb - baro_climb) / libm::sqrt(var))
             }
             _ => None,
         };
@@ -1182,12 +1197,16 @@ impl GekkZeroEngine {
         }
 
         if action.adapt_baselines {
-            // The rate needs a pair of fixes 0.8 s apart, also from a 10 Hz receiver.
-            let old_enough = self
-                .last_gnss_alt_for_baro
-                .is_none_or(|(t, _, _)| g.mono_ns.saturating_sub(t) >= 800_000_000);
-            if let (Some((_, rh)), true) = (self.last_baro_rel_h, old_enough) {
-                self.last_gnss_alt_for_baro = Some((g.mono_ns, g.alt_ellipsoid_m, rh));
+            if let Some((_, baro_h)) = self.last_baro_rel_h {
+                let now = HeightPair {
+                    mono_ns: g.mono_ns,
+                    gnss_h: g.alt_ellipsoid_m,
+                    gnss_var: gnss_h_var,
+                    baro_h,
+                };
+                let [old, next] = self.height_pairs.unwrap_or([now; 2]);
+                let renew = g.mono_ns.saturating_sub(next.mono_ns) >= HEIGHT_PAIR_NS;
+                self.height_pairs = Some(if renew { [next, now] } else { [old, next] });
             }
             if !self.is_shadow_suspicious() && self.shadow.is_outclassed_by(&self.eskf) {
                 self.sync_shadows();
@@ -1940,6 +1959,56 @@ mod tests {
                 let error = (sol.alt_ellipsoid_m + 17.2).abs();
                 assert!(error < 3.0, "{s}: {error}");
             });
+        }
+    }
+
+    /// A signal whose height parts from the barometer slowly, on a level road.
+    #[test]
+    fn a_slow_pull_upwards_is_noticed() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        for k in 0..12_000u64 {
+            let t = T0 + k * TICK;
+            eng.push_event(SensorEvent::Imu(level_imu(t)));
+            if k % 10 == 0 {
+                eng.push_event(SensorEvent::Baro(baro_at(t, 0.0)));
+            }
+            let pull = k.saturating_sub(4_000) as f64 * 0.01;
+            if k % 100 == 0 {
+                let mut fix = east_fix(t, k as f64 * 0.2);
+                fix.alt_ellipsoid_m += pull;
+                fix.vel_enu_mps[2] = if pull > 0.0 { 1.0 } else { 0.0 };
+                eng.push_event(SensorEvent::Gnss(fix));
+            }
+            let sol = eng.flush(t);
+            if pull == 0.0 {
+                assert_eq!(sol.integrity, IntegrityState::Nominal, "{k}");
+            } else if sol.integrity == IntegrityState::SuspectSpoof {
+                assert!(sol.active_fault_reasons & fault_reasons::BARO_VERT_MISMATCH != 0);
+                return;
+            }
+            assert!(pull < 45.0, "{k}: {sol:?}");
+        }
+    }
+
+    /// Three minutes at 5 % and 72 km/h, in air warmer than the barometer formula assumes.
+    #[test]
+    fn a_long_climb_is_not_an_attack() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        for k in 0..20_000u64 {
+            let t = T0 + k * TICK;
+            eng.push_event(SensorEvent::Imu(level_imu(t)));
+            let climb = k as f64 * 0.01;
+            if k % 10 == 0 {
+                eng.push_event(SensorEvent::Baro(baro_at(t, 0.92 * climb)));
+            }
+            if k % 100 == 0 {
+                let mut fix = east_fix(t, k as f64 * 0.2);
+                fix.alt_ellipsoid_m += climb;
+                fix.vel_enu_mps[2] = 1.0;
+                eng.push_event(SensorEvent::Gnss(fix));
+            }
+            let sol = eng.flush(t);
+            assert_eq!(sol.integrity, IntegrityState::Nominal, "{k}: {sol:?}");
         }
     }
 
