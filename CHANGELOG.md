@@ -73,6 +73,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Security
 - A fix that contradicts dead reckoning when the signal returns after an outage is now suspected instead of trusted after `6 s`.
+- After a short outage the first fix may differ from dead reckoning by `5 m` plus `2 m` per second beyond the uncertainty, not by `40 m`, so that repeated short jams cannot shift the position step by step.
 
 ### Removed
 - **Breaking (Rust):** `MotionCueDetector::is_stationary` (use `RestDetector`) and `ScenarioKind::is_clean_for_fpr`.

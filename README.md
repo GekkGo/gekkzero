@@ -340,7 +340,7 @@ sequenceDiagram
 
     Note over S,K: t = 81s (First Clean Exit Fix)
     S->>E: RawGnss + GnssFix (clean RF, Doppler vel matches)
-    E->>E: Check fix1_plausible <= 4.5*sigma_p + 3*h_sig + 40m
+    E->>E: Check fix1_plausible <= 4.5*sigma_p + 3*h_sig + min(5m + 2m/s of outage, 40m)
     E->>D: eval_gnss_fix (suppress TELEPORT only if fix1_plausible)
     D-->>F: n_layers == 0, rf_clean, clock_clean
     F-->>E: RecoveryAcquisition (accept_gnss_vel=true, pos=false)

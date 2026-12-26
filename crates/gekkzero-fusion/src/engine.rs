@@ -1053,7 +1053,9 @@ impl GekkZeroEngine {
             let dy = meas_enu.y - self.eskf.p.y;
             let d_xy = libm::sqrt(dx * dx + dy * dy);
             let sigma_p_2d = self.eskf.hpl_m(1.0);
-            d_xy <= 4.5 * sigma_p_2d + 3.0 * h_sig + 40.0
+            // Dead reckoning errs by more than it admits, but not at once.
+            let unforeseen = (5.0 + 2.0 * since_last_s).min(40.0);
+            d_xy <= 4.5 * sigma_p_2d + 3.0 * h_sig + unforeseen
         };
         let suppress_teleport = self.fsm.should_suppress_raw_pos_gate() && fix1_plausible;
         let suppress_pos_nis = self.fsm.should_suppress_pos_nis_for_recovery()
@@ -2364,11 +2366,12 @@ mod tests {
                 };
                 self.reported_velocity =
                     self.reported_velocity + (v - self.reported_velocity).scale(share);
-                if self.gnss && self.k % (100 / self.fixes_per_s) == 0 {
-                    if let Some((agc, cn0)) = self.radio {
-                        let raw = clean_raw(t, agc, cn0, 2.0);
-                        self.eng.push_event(SensorEvent::RawGnss(raw));
-                    }
+                let epoch = self.k % (100 / self.fixes_per_s) == 0;
+                if let (true, Some((agc, cn0))) = (epoch, self.radio) {
+                    let raw = clean_raw(t, agc, cn0, 2.0);
+                    self.eng.push_event(SensorEvent::RawGnss(raw));
+                }
+                if epoch && self.gnss {
                     let mut fix = east_fix(t, 0.0);
                     (fix.lat_deg, fix.lon_deg, fix.alt_ellipsoid_m) =
                         test_origin().enu_to_lla(self.position + self.position_error);
@@ -2655,6 +2658,22 @@ mod tests {
                 });
                 assert_eq!(trusted, offset_m == 0.0, "{outage_s} {offset_m}");
             }
+        }
+    }
+
+    /// After a jam of one second the position may be a little off, but not by 25 m each time.
+    #[test]
+    fn short_jams_do_not_excuse_steps() {
+        let mut trip = Trip::new(15.0);
+        trip.radio = Some((0.0, 0.0));
+        trip.drive(60.0, 0.0, |_| {});
+        for _ in 0..10 {
+            (trip.radio, trip.gnss) = (Some((-6.0, -13.0)), false);
+            trip.drive(1.0, 0.0, |_| {});
+            (trip.radio, trip.gnss) = (Some((0.0, 0.0)), true);
+            trip.position_error.x += 25.0;
+            trip.drive(8.0, 0.0, |_| {});
+            assert!(trip.horizontal_error() < 30.0);
         }
     }
 
