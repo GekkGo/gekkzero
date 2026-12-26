@@ -38,6 +38,11 @@ const MIN_BEND_SPEED: f64 = 3.0;
 const MAX_SIDEWAYS_ERROR_MPS2: f64 = 1.2;
 /// So many fixes in a row must show a car that moves sideways before its mounting is dropped.
 const MAX_SIDEWAYS_FIXES: u8 = 3;
+/// Without GNSS for longer than this, levelling needs another reference. A new one every
+/// `HABIT_WINDOW_S` assumes that a car's mean acceleration (m/s², 1σ) stays this small.
+const MAX_LEVEL_AGE_NS: u64 = 3_000_000_000;
+const HABIT_WINDOW_S: f64 = 4.0;
+const HABITUAL_ACCEL_MPS2: f64 = 1.5;
 /// GNSS speed (m/s) that a standing car may show.
 const MAX_SPEED_ERROR_AT_REST: f64 = 0.8;
 /// Phone sensors cannot tell for longer than this that GNSS is wrong.
@@ -115,6 +120,8 @@ pub struct GekkZeroEngine {
     last_fix: Option<(Vec3, Gain)>,
     /// Velocity (ENU) and gain at the last fix, for levelling.
     last_velocity: Option<(Vec3, Gain)>,
+    /// Gain when the phone was last levelled without GNSS.
+    last_level: Option<(Vec3, Gain)>,
     last_handled_ns: u64,
     sideways_fixes: u8,
     last_gnss_ns: u64,
@@ -166,6 +173,7 @@ impl GekkZeroEngine {
             aligner: HeadingAligner::new(),
             last_fix: None,
             last_velocity: None,
+            last_level: None,
             last_handled_ns: 0,
             sideways_fixes: 0,
             last_gnss_ns: 0,
@@ -401,6 +409,7 @@ impl GekkZeroEngine {
         self.next_shadow.propagate(accel, gyro, dt);
 
         self.update_rest(s.mono_ns, dt, accel);
+        self.level_by_habit();
         let handled = handled || self.phone_turns_alone();
         if handled {
             self.last_handled_ns = s.mono_ns;
@@ -508,6 +517,7 @@ impl GekkZeroEngine {
         self.aligner = HeadingAligner::new();
         self.last_fix = None;
         self.last_velocity = None;
+        self.last_level = None;
     }
 
     /// Horizontal acceleration that is more than GNSS sees must be a levelling error.
@@ -530,6 +540,26 @@ impl GekkZeroEngine {
         let real_std = (noise + self.velocity_delay.rms() * change.norm()) / dt;
         self.eskf
             .update_level([excess.x, excess.y], real + real_std);
+    }
+
+    /// Without GNSS and heading, only their habits tell which way is up: cars do not speed up, brake
+    /// or bend for long.
+    fn level_by_habit(&mut self) {
+        let now = self.history.now();
+        if self.eskf.heading_known
+            || now.mono_ns.saturating_sub(self.last_gnss_ns) < MAX_LEVEL_AGE_NS
+        {
+            self.last_level = None;
+            return;
+        }
+        let Some((_, last, dt)) = since_last(&mut self.last_level, Vec3::ZERO, now, HABIT_WINDOW_S)
+        else {
+            return;
+        };
+        let felt = (now.velocity - last.velocity).scale(1.0 / dt);
+        let bend = self.turn_rate() * libm::hypot(self.eskf.v.x, self.eskf.v.y);
+        self.eskf
+            .update_level([felt.x, felt.y], HABITUAL_ACCEL_MPS2 + bend.abs());
     }
 
     /// Compare the speed changes GNSS reports with those the car felt, to find the lag.
@@ -1347,6 +1377,7 @@ fn with_known_accuracies(mut g: GnssFix) -> GnssFix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gekkzero_core::rng::ChaCha8Rng;
     use gekkzero_core::types::fault_reasons;
 
     fn clean_raw(mono_ns: u64, agc: f32, cn0: f32, mad: f32) -> RawGnssSummary {
@@ -1757,6 +1788,50 @@ mod tests {
             assert!(k < 100 || error <= f64::from(sol.vpl_m), "{k}: {error}");
             assert!(k < 5_000 || error < 1.5, "{k}: {error}");
         }
+    }
+
+    /// Traffic moves the air in a tunnel, so the pressure there does not only follow the road. And a
+    /// drive as gentle as this one has not shown how the phone is turned.
+    #[test]
+    fn air_pressure_in_a_tunnel_does_not_tip_the_phone() {
+        let mut rng = ChaCha8Rng::from_seed_u64(7);
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        let (mut position, mut yaw) = (Vec3::ZERO, 0.0);
+        for k in 0..12_000u64 {
+            let t = T0 + k * TICK;
+            let s = k as f64 * 0.01;
+            let (speed, turn) = (
+                20.0 + 2.5 * libm::sin(0.09 * s),
+                0.035 * libm::sin(0.12 * s),
+            );
+            yaw += turn * 0.01;
+            let velocity = Vec3::new(libm::cos(yaw), libm::sin(yaw), 0.0).scale(speed);
+            position = position + velocity.scale(0.01);
+            let mut imu = level_imu(t);
+            imu.accel_mps2[0] += 0.225 * libm::cos(0.09 * s);
+            imu.accel_mps2[1] += speed * turn;
+            for a in &mut imu.accel_mps2 {
+                *a += 0.02 + 0.04 * rng.next_normal();
+            }
+            imu.gyro_rad_s = [0.001, -0.001, turn + 0.001];
+            eng.push_event(SensorEvent::Imu(imu));
+            let tunnel = 20.0..80.0;
+            if k % 10 == 0 {
+                let phase = (s.clamp(tunnel.start, tunnel.end) - tunnel.start) / 60.0;
+                let swing = 9.0 * (libm::cos(core::f64::consts::TAU * phase) - 1.0);
+                eng.push_event(SensorEvent::Baro(baro_at(t, swing)));
+            }
+            if k % 100 == 0 && !tunnel.contains(&s) {
+                let mut fix = east_fix(t, 0.0);
+                (fix.lat_deg, fix.lon_deg, _) = test_origin().enu_to_lla(position);
+                fix.vel_enu_mps = [velocity.x as f32, velocity.y as f32, 0.0];
+                eng.push_event(SensorEvent::Gnss(fix));
+            }
+            let sol = eng.step(t);
+            let error = (sol.alt_ellipsoid_m + 17.2).abs();
+            assert!(k < 10 || error < 30.0, "{k}: {error}");
+        }
+        assert_nominal(eng.last_solution());
     }
 
     /// Opening a window mid-climb shifts the pressure, not the car.

@@ -631,8 +631,10 @@ impl FejEskf {
             phi[IDX_P + r][IDX_V + r] = dt;
             phi[IDX_THETA + r][IDX_BG + r] = -dt;
             for c in 0..3 {
-                if self.heading_known || r == 2 {
+                if self.heading_known {
                     phi[IDX_V + r][IDX_THETA + c] = dv_dtheta.0[r][c];
+                    phi[IDX_V + r][IDX_BA + c] = dv_dba.0[r][c];
+                } else if r == 2 {
                     phi[IDX_V + r][IDX_BA + c] = dv_dba.0[r][c];
                 } else {
                     phi[IDX_V + r][IDX_BG + c] = across[r] * r_np_old.0[2][c] * dt;
@@ -645,17 +647,20 @@ impl FejEskf {
 
         // Add continuous-time discretized process noise Q_d
         let accel_psd = self.cfg.accel_noise_std * self.cfg.accel_noise_std;
-        let accel_psd_h = if self.heading_known {
-            accel_psd
+        let [accel_psd_h, accel_psd_v] = if self.heading_known {
+            [accel_psd; 2]
         } else {
-            // Its size is known as well as the levelling, its direction is not.
+            // Its size is known as well as the levelling, its direction is not. So nobody can tell
+            // which tilt would explain a climb: what a tilt adds to it is noise, too.
             let m = self.horizontal_motion(accel_m);
-            accel_psd + (m.accel * m.accel + m.accel_std * m.accel_std) * ACCEL_HOLD_S
+            let size = m.accel * m.accel + m.accel_std * m.accel_std;
+            let tilt = m.accel_std / G_STD;
+            [size, size * tilt * tilt].map(|a| accel_psd + a * ACCEL_HOLD_S)
         };
         let scale_noise = GYRO_SCALE_STD * GYRO_SCALE_STD * omega_hat.norm_sq();
         let qg = (self.cfg.gyro_noise_std * self.cfg.gyro_noise_std + scale_noise) * dt;
         for i in 0..3 {
-            let qa = if i == 2 { accel_psd } else { accel_psd_h } * dt;
+            let qa = if i == 2 { accel_psd_v } else { accel_psd_h } * dt;
             self.cov[IDX_V + i][IDX_V + i] += qa;
             self.cov[IDX_P + i][IDX_P + i] += 0.25 * qa * dt * dt;
             self.cov[IDX_P + i][IDX_V + i] += 0.5 * qa * dt;
