@@ -10,9 +10,6 @@ fn every_scenario_ends_with_the_right_verdict() {
         let sc = generate_scenario(kind, 42);
         let (score, solutions) = evaluate_scenario(&sc, CapabilityTier::RawGnss);
 
-        if name.starts_with("urban") {
-            continue; // Known to fail: the engine takes everyday city driving for spoofing.
-        }
         assert_eq!(score.false_confirmed_spoofs, 0, "{name}");
         assert_eq!(score.hpl_violations, 0, "{name}");
         assert_eq!(
@@ -32,6 +29,19 @@ fn every_scenario_ends_with_the_right_verdict() {
             }
             ScenarioKind::TunnelBlackout60s => assert!(score.saw_jammed_denied),
             ScenarioKind::MarinaMultipathCanyon => assert!(score.saw_multipath_degraded),
+            ScenarioKind::UrbanStopAndGo
+            | ScenarioKind::UrbanPortraitMount
+            | ScenarioKind::UrbanAppSuspended => {
+                assert!(
+                    !solutions
+                        .iter()
+                        .any(|s| s.integrity == IntegrityState::SuspectSpoof),
+                    "{name}: city driving reported as spoofing"
+                );
+                let last = solutions.last().unwrap();
+                assert_eq!(last.integrity, IntegrityState::Nominal, "{name}");
+                assert!(score.ate_2d_rmse_m < 5.0, "{name}: {}", score.ate_2d_rmse_m);
+            }
             _ => {}
         }
     }
