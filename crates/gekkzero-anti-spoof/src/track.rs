@@ -15,8 +15,9 @@ pub struct TrackPoint {
     pub pos: Vec3,
     /// 1σ of the position (m) per horizontal axis.
     pub pos_std: f64,
-    /// Way since the previous fix (m), from the velocity.
-    pub way: Vec3,
+    /// Way since the previous fix (m), from the velocity. `None` when the heading is not yet known
+    /// in ENU, so position jumps are not checked across mixed coordinate frames.
+    pub way: Option<Vec3>,
     /// GNSS velocity less the velocity gained since an arbitrary start as the accelerometer saw it.
     /// `None` without GNSS velocity or heading.
     pub drift: Option<Vec3>,
@@ -33,15 +34,21 @@ impl TrackPoint {
     /// an acceleration that the phone did not feel.
     fn leads_to(&self, next: &Self) -> bool {
         let dt = next.mono_ns.saturating_sub(self.mono_ns) as f64 * 1e-9;
-        let step = next.pos - self.pos - next.way;
-        let pos_std = libm::hypot(self.pos_std, next.pos_std);
+        let pos_ok = match next.way {
+            Some(way) => {
+                let step = next.pos - self.pos - way;
+                let pos_std = libm::hypot(self.pos_std, next.pos_std);
+                let slack = (2.0 * dt).min(60.0);
+                libm::hypot(step.x, step.y) < 3.0 * pos_std + slack
+            }
+            None => true,
+        };
         let push = match (self.drift, next.drift) {
             (Some(before), Some(after)) => after - before,
             _ => Vec3::ZERO,
         };
         let drift_std = libm::hypot(self.drift_std, next.drift_std);
-        libm::hypot(step.x, step.y) < 3.0 * pos_std + dt * dt
-            && libm::hypot(push.x, push.y) < 4.0 * drift_std + 0.3 * dt
+        pos_ok && libm::hypot(push.x, push.y) < 4.0 * drift_std + 0.3 * dt
     }
 }
 
@@ -88,10 +95,19 @@ impl AccusedTrack {
         } else if jumped || stops_with_car {
             self.contradicted_ns = None;
         }
-        let accused = self
-            .contradicted_ns
-            .is_some_and(|then| fix.mono_ns.saturating_sub(then) < Self::MEMORY_NS);
+        let accused = self.is_accused(fix.mono_ns);
         !contradicted && (jumped || accused)
+    }
+
+    /// Whether the current track still carries an active accusation at `mono_ns`.
+    pub fn is_accused(&self, mono_ns: u64) -> bool {
+        self.contradicted_ns
+            .is_some_and(|then| mono_ns.saturating_sub(then) < Self::MEMORY_NS)
+    }
+
+    /// Clear any active accusation (for example after sustained cryptographic authentication).
+    pub fn clear_accusation(&mut self) {
+        self.contradicted_ns = None;
     }
 
     pub fn last_fix_ns(&self) -> Option<u64> {
@@ -125,7 +141,7 @@ mod tests {
             mono_ns: s * SECOND,
             pos: Vec3::new(pos, 0.0, 0.0),
             pos_std: 3.0,
-            way: Vec3::new(15.0 + extra, 0.0, 0.0),
+            way: Some(Vec3::new(15.0 + extra, 0.0, 0.0)),
             drift: Some(Vec3::new(extra, 0.0, 0.0)),
             drift_std: 0.5,
             speed: Some(15.0 + extra),
@@ -182,5 +198,29 @@ mod tests {
         let (mut track, pos) = accused();
         assert!(!track.follow(point(100, pos - 400.0, 0.0), true));
         assert!(!track.follow(point(101, pos - 385.0, 0.0), false));
+    }
+
+    #[test]
+    fn jump_slack_stays_capped_after_long_outage() {
+        let (mut track, pos) = accused();
+        let mut after_30s = point(130, pos + 450.0 + 300.0, 4.0);
+        after_30s.way = Some(Vec3::new(450.0, 0.0, 0.0));
+        // With linear+capped slack (60 m), a 300 m jump after 30 s breaks the track
+        // instead of passing a 900 m `dt * dt` bound.
+        assert!(!track.last.unwrap().leads_to(&after_30s));
+        assert!(track.follow(after_30s, false));
+        assert!(!track.is_accused(130 * SECOND));
+    }
+
+    #[test]
+    fn unknown_way_and_clear_accusation_behave_cleanly() {
+        let (mut track, pos) = accused();
+        let mut fix = point(101, pos - 400.0, 4.0);
+        fix.way = None;
+        // Without ENU-aligned `way`, do not mix frames to trigger a spurious jump.
+        assert!(track.follow(fix, false));
+        assert!(track.is_accused(101 * SECOND));
+        track.clear_accusation();
+        assert!(!track.is_accused(101 * SECOND));
     }
 }

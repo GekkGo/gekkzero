@@ -46,7 +46,7 @@
 extern "C" {
 #endif
 
-#define GEKKZERO_ABI_VERSION 1
+#define GEKKZERO_ABI_VERSION 2
 
 /* Return codes */
 #define GEKKZERO_OK 0

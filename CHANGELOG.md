@@ -12,7 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Full OSS governance and community scaffolding (`CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `GOVERNANCE.md`, `SUPPORT.md`, issue/PR templates, Dependabot, GitHub Pages workflow).
 - Security and math regression tests (`one_frame_jam_then_5km_hijack_is_rejected`, `degraded_multipath_disguised_carryoff_trips_layer4_cusum`, `two_way_road_skips_immediate_uturn_and_allows_three_node_loop`, `.ggtile` archive validation tests).
 - The engine finds out how the phone is mounted and where the car points while driving, in any mounting direction. Rust hosts with a fixed device can set `EngineConfig::mount`.
-- `gekkzero-ffi`: `gekkzero_engine_push_speed`, `gekkzero_engine_push_coarse_anchor`, `gekkzero_engine_get_lost_samples`, named constants for every code and bitmask, and a C sample (`examples/basic.c`). The ABI version stays 1.
+- `gekkzero-ffi`: `gekkzero_engine_push_speed`, `gekkzero_engine_push_coarse_anchor`, `gekkzero_engine_get_lost_samples`, named constants for every code and bitmask, and a C sample (`examples/basic.c`). `GEKKZERO_ABI_VERSION` bumps to `2` because push functions now return `-4` for refused samples.
 - `gekkzero replay FILE` shows when and why the trust state changed, and how many events the engine refused or dropped. New options: `record-mcap --scenario`, `--seed` and `--events`, `bench --seed` and `--tier`, `--help`, `--version`.
 - `gekkzero-replay`: `write_events_mcap`, `read_events_jsonl` and `replay_events` for traces of real sensor events, and a guide in `CONTRIBUTING.md`.
 - Benchmark scenarios `urban_stop_and_go`, `urban_portrait_mount` and `urban_app_suspended`, and columns for errors above the protection levels.
@@ -23,14 +23,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - CI jobs for the minimum Rust version, `cargo deny`, documentation and a bare-metal target.
 
 ### Changed
-- **Breaking (C ABI behaviour):** push functions return `GEKKZERO_ERR_SAMPLE_REFUSED` (`-4`) for a refused sample instead of `0`. The handle stays usable, layouts and symbols are unchanged.
-- **Breaking (Rust):** `EngineConfig` has the new field `mount`, `AntiSpoofConfig` has `cusum_h_with_hint`. Struct literals need the field or `..Default::default()`.
+- **Breaking (C ABI):** `GEKKZERO_ABI_VERSION` is now `2`; push functions return `GEKKZERO_ERR_SAMPLE_REFUSED` (`-4`) for a refused sample instead of `0`. The handle stays usable, layouts and symbols are unchanged.
+- **Breaking (Rust):** `GekkZeroEngine::push_event` now returns `bool` (`false` for impossible values, and for pressures outside `30,000–120,000 Pa`, usually hPa sent as Pa).
+- **Breaking (Rust):** `DetectorEvidence` has the new field `unresolved`; `EngineConfig` has the new field `mount`; `AntiSpoofConfig` has `cusum_h_with_hint`. Struct literals need the field or `..Default::default()`.
 - **Breaking (Rust):** new signatures of `FejEskf::update_nhc`, `FejEskf::update_baro_height`, `ShadowPropagator::velocity_std_mps`, `LayerState::eval_gnss_fix` and `MotionCueDetector::update`.
 - **Breaking (Rust):** `ScenarioKind` has three new variants and `ScenarioScore` three new fields.
 - `hpl_m`, `vpl_m` and `cov_enu_m2` include the error that successive fixes share, so they are larger under open sky.
 - `SuspectSpoof` and `ConfirmedSpoof` share the same protection level floor.
 - `step(now)` returns the position at `now` instead of the one at the last processed sample.
-- `GekkZeroEngine::push_event` returns `false` for impossible values, and for pressures outside `30,000–120,000 Pa` (usually hPa sent as Pa).
 - A change of receiver gain alone no longer raises suspicion. Radio or range checks alone no longer confirm spoofing.
 - Evidence counts at most once per `0.8 s`, so fast receivers neither accuse nor clear sooner. Suspicion ends after four clean epochs in a row.
 - A wrong accusation ends: once the phone's own motion shows that the heading was wrong, or dead reckoning claims more than `100 m/s` on the ground, the engine starts afresh in `RecoveryAcquisition` with `continuity_break`. Patience alone does it only for a track that had been trusted for less than `30 s`, after `300 s`; `hpl_is_overbound` then stays `false` until an OSNMA pass.
@@ -73,8 +73,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Security
 - A fix that contradicts dead reckoning when the signal returns after an outage is now suspected instead of trusted after `6 s`.
-- After a short outage the first fix may differ from dead reckoning by `5 m` plus `2 m` per second beyond the uncertainty, not by `40 m`, so that repeated short jams cannot shift the position step by step.
-- `ConfirmedSpoof` lasts while the signal goes on with the accused track. Before, it ended after a while, because the uncertainty of dead reckoning grew until nothing contradicted the signal. `DetectorEvidence` has the new field `unresolved`.
+- After a short outage the first fix may differ from dead reckoning by `2 m` plus `1.5 m` per second beyond the uncertainty (capped at `40 m`), instead of a flat `40 m`, so that repeated short jams cannot shift the position step by step.
+- `ConfirmedSpoof` lasts while the signal goes on with the accused track (or until jump, unfelt acceleration, shared stop, 3+ `OSNMA`-verified epochs, or `30 min`). Vetoed fixes never clear the accused track, `AccusedTrack` uses linear+capped jump slack instead of `dt²`, and `way` is omitted while heading is unknown.
+- `TELEPORT_VELOCITY` now also catches impossible average speeds (`> max(max_physical_speed_mps, 350 m/s)`) after outages of `5 s` or more.
+- `AIRBORNE_CABIN` (and landing `anchor_baro`) now only updates on clean/accepted fixes so spoofed velocities cannot disable barometric checks or wipe `height_pairs`.
+- `gekkzero-replay` enforces regular-file checks, a `4 MiB` per-record MCAP limit, `512 MiB` decompressed payload cap, `64 KiB` JSONL line cap, and `5M` event cap.
+- `demo/index.html` guards `drawMap` against zero/negative drawable height on very short viewports.
 
 ### Removed
 - **Breaking (Rust):** `MotionCueDetector::is_stationary` (use `RestDetector`) and `ScenarioKind::is_clean_for_fpr`.

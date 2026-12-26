@@ -317,7 +317,7 @@ stateDiagram-v2
 - **Epochs** count at most once per `0.8 s`, so a 10 Hz receiver neither accuses nor clears sooner than a 1 Hz one.
 - **Decisive layers** are 0, 3, 4 and 5. Radio (1) or ranges (2) alone raise `SuspectSpoof`, but only both together confirm it.
 - **Hard vetoes** (mock flag, `OSNMA` failure, UTC jump, teleport) lead to `ConfirmedSpoof` at once, from every state.
-- **An accusation sticks to the track:** within a minute the uncertainty of dead reckoning covers a slow drift, and nothing contradicts a false signal any more. So once the velocity of a signal has been contradicted, `ConfirmedSpoof` counts clean epochs only after the signal has jumped or changed its speed without the phone feeling it, as at the end of a deception, after it has stopped together with the car, or after `30 min` without another contradiction.
+- **An accusation sticks to the track:** within a minute the uncertainty of dead reckoning covers a slow drift, and nothing contradicts a false signal any more. So once the velocity of a signal has been contradicted, `ConfirmedSpoof` counts clean epochs only after the signal has jumped or changed its speed without the phone feeling it, as at the end of a deception, after it has stopped together with the car, after 3+ consecutive `OSNMA`-verified clean epochs, or after `30 min` without another contradiction.
 - **Restart:** sometimes dead reckoning is the one that is wrong. While fixes are rejected, the engine keeps comparing the motion they describe with the motion the phone feels. If that shows for `10 s` that its own heading is wrong, or if dead reckoning claims more than `100 m/s` on the ground, it starts afresh at the next fix. It reports `continuity_break`, a position uncertainty of 1 km (1σ) and `RecoveryAcquisition`, and the signal has to serve the full dwell before it is trusted.
 - **Patience proves nothing**, because a false signal may last for hours. Only a track that itself had been trusted for less than `30 s` gives way after `300 s` of rejected fixes, and `hpl_is_overbound` then stays `false` until an `OSNMA` pass.
 
@@ -341,7 +341,7 @@ sequenceDiagram
 
     Note over S,K: t = 81s (First Clean Exit Fix)
     S->>E: RawGnss + GnssFix (clean RF, Doppler vel matches)
-    E->>E: Check fix1_plausible <= 4.5*sigma_p + 3*h_sig + min(5m + 2m/s of outage, 40m)
+    E->>E: Check fix1_plausible <= 4.5*sigma_p + 3*h_sig + min(2m + 1.5m/s of outage, 40m)
     E->>D: eval_gnss_fix (suppress TELEPORT only if fix1_plausible)
     D-->>F: n_layers == 0, rf_clean, clock_clean
     F-->>E: RecoveryAcquisition (accept_gnss_vel=true, pos=false)

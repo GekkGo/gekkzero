@@ -828,7 +828,7 @@ impl GekkZeroEngine {
     fn handle_speed(&mut self, s: &SpeedSample) {
         self.cfg.has_wheel_odo = true;
         if self.eskf.initialized {
-            let std_mps = if s.std_mps > 0.0 {
+            let std_mps = if s.std_mps.is_finite() && s.std_mps > 0.0 {
                 s.std_mps.max(0.2)
             } else {
                 UNKNOWN_SPEED_ACC_MPS as f64
@@ -883,20 +883,6 @@ impl GekkZeroEngine {
         } else {
             self.context_flags &= !context_flags::ACCESSORY_GNSS;
         }
-        // Detect pressurized aircraft cabin
-        if g.has_velocity {
-            let vx = g.vel_enu_mps[0] as f64;
-            let vy = g.vel_enu_mps[1] as f64;
-            let spd = libm::sqrt(vx * vx + vy * vy);
-            if spd > 60.0 {
-                self.context_flags |= context_flags::AIRBORNE_CABIN;
-            } else if spd < 45.0 && (self.context_flags & context_flags::AIRBORNE_CABIN) != 0 {
-                self.context_flags &= !context_flags::AIRBORNE_CABIN;
-                // The cabin pressure says nothing about the height the reference was taken at.
-                self.anchor_baro(epoch_ns);
-            }
-        }
-
         // First clean fix initializes the local ENU tangent origin & ESKF attitude.
         // Never commit a permanent origin from a mock or hard-vetoed fix!
         if !self.eskf.initialized {
@@ -913,6 +899,7 @@ impl GekkZeroEngine {
                 return;
             }
             self.start_at(g, epoch_ns);
+            self.update_airborne_cabin(g, epoch_ns);
             self.anchor_utc(g);
             self.fsm.notify_initialized(epoch_ns);
             self.last_solution = self.build_solution(epoch_ns, false);
@@ -1063,7 +1050,7 @@ impl GekkZeroEngine {
             let d_xy = libm::sqrt(dx * dx + dy * dy);
             let sigma_p_2d = self.eskf.hpl_m(1.0);
             // Dead reckoning errs by more than it admits, but not at once.
-            let unforeseen = (5.0 + 2.0 * since_last_s).min(40.0);
+            let unforeseen = (2.0 + 1.5 * since_last_s).min(40.0);
             d_xy <= 4.5 * sigma_p_2d + 3.0 * h_sig + unforeseen
         };
         let suppress_teleport = self.fsm.should_suppress_raw_pos_gate() && fix1_plausible;
@@ -1147,9 +1134,22 @@ impl GekkZeroEngine {
         };
         let contradicted = ev.fault_reasons & accusations != 0;
         let point = self.track_point(g, fix_enu, vel_enu, r_pos, r_vel);
-        ev.unresolved = self.track.follow(point, contradicted);
+        ev.unresolved = if ev.hard_veto {
+            self.track.is_accused(g.mono_ns)
+        } else {
+            self.track.follow(point, contradicted)
+        };
 
         let action = self.fsm.on_gnss_evidence(epoch_ns, &ev);
+        if self.fsm.osnma_verified_epochs() >= 3
+            && !ev.hard_veto
+            && ev.independent_layers_tripped() == 0
+        {
+            self.track.clear_accusation();
+        }
+        if action.accept_gnss_pos || (!ev.hard_veto && ev.independent_layers_tripped() == 0) {
+            self.update_airborne_cabin(g, epoch_ns);
+        }
         if action.accept_gnss_pos {
             self.anchor_utc(g);
             self.restarted_in_doubt &= !ev.osnma_verified;
@@ -1248,6 +1248,24 @@ impl GekkZeroEngine {
         self.last_solution = self.build_solution(epoch_ns, continuity_break);
     }
 
+    /// Detect pressurized aircraft cabins only from authenticated/clean fixes so spoofed
+    /// velocities cannot disable barometric checks or wipe `height_pairs`.
+    fn update_airborne_cabin(&mut self, g: &GnssFix, epoch_ns: u64) {
+        if !g.has_velocity {
+            return;
+        }
+        let vx = g.vel_enu_mps[0] as f64;
+        let vy = g.vel_enu_mps[1] as f64;
+        let spd = libm::sqrt(vx * vx + vy * vy);
+        if spd > 60.0 {
+            self.context_flags |= context_flags::AIRBORNE_CABIN;
+        } else if spd < 45.0 && (self.context_flags & context_flags::AIRBORNE_CABIN) != 0 {
+            self.context_flags &= !context_flags::AIRBORNE_CABIN;
+            // The cabin pressure says nothing about the height the reference was taken at.
+            self.anchor_baro(epoch_ns);
+        }
+    }
+
     /// The fix as part of its track. `vel_enu` is its velocity at the filter's epoch.
     fn track_point(
         &self,
@@ -1259,13 +1277,16 @@ impl GekkZeroEngine {
     ) -> TrackPoint {
         let velocity = if g.has_velocity { vel_enu } else { self.eskf.v };
         let way_since = |mono_ns| self.history.since(mono_ns, velocity).0;
+        let way = self.eskf.heading_known.then(|| {
+            self.track.last_fix_ns().map_or(Vec3::ZERO, |last_ns| {
+                way_since(last_ns) - way_since(g.mono_ns)
+            })
+        });
         TrackPoint {
             mono_ns: g.mono_ns,
             pos: fix_enu,
             pos_std: libm::sqrt(r_pos.0[0][0]),
-            way: self.track.last_fix_ns().map_or(Vec3::ZERO, |last_ns| {
-                way_since(last_ns) - way_since(g.mono_ns)
-            }),
+            way,
             drift: (g.has_velocity && self.eskf.heading_known)
                 .then(|| vel_enu - self.history.now().velocity),
             drift_std: libm::sqrt(0.5 * (r_vel.0[0][0] + r_vel.0[1][1])),
@@ -1383,7 +1404,7 @@ impl GekkZeroEngine {
     }
 
     fn anchor_utc(&mut self, g: &GnssFix) {
-        if g.utc_ns > 0 {
+        if g.utc_ns > 0 && self.utc_anchor.is_none_or(|(t, _)| g.mono_ns >= t) {
             self.utc_anchor = Some((g.mono_ns, g.utc_ns));
         }
     }
@@ -2635,6 +2656,75 @@ mod tests {
         trip.drive(10.0, 1.5, |_| {});
         trip.drive(30.0, 0.0, |_| {});
         assert_nominal(trip.eng.last_solution());
+    }
+
+    #[test]
+    fn spoofed_velocity_cannot_toggle_airborne_cabin_or_wipe_height_pairs() {
+        let mut trip = Trip::new(15.0);
+        trip.drive(130.0, 0.0, |_| {});
+        let sol = trip.eng.last_solution();
+        assert_eq!(sol.context_flags & context_flags::AIRBORNE_CABIN, 0);
+        let t = trip.k * 10_000_000 + 1_000_000_000;
+        let mut spoof = east_fix(t, 80.0);
+        spoof.is_mock_or_simulated = true;
+        assert!(trip.eng.push_event(SensorEvent::Gnss(spoof)));
+        let sol = trip.eng.flush(t);
+        assert_eq!(sol.integrity, IntegrityState::ConfirmedSpoof);
+        assert_eq!(sol.context_flags & context_flags::AIRBORNE_CABIN, 0);
+    }
+
+    #[test]
+    fn vetoed_jump_does_not_clear_accused_track() {
+        let mut trip = Trip::new(15.0);
+        for s in 0..100 {
+            if s == 60 {
+                trip.spoofed_speed = 5.0;
+            }
+            trip.be_pulled(s);
+        }
+        assert_eq!(
+            trip.eng.last_solution().integrity,
+            IntegrityState::ConfirmedSpoof
+        );
+        let t = trip.k * 10_000_000 + 1_000_000_000;
+        assert!(trip.eng.track.is_accused(t));
+        let mut teleport = east_fix(t, 15.0);
+        (teleport.lat_deg, teleport.lon_deg, teleport.alt_ellipsoid_m) =
+            test_origin().enu_to_lla(trip.position + Vec3::new(5_000.0, 0.0, 0.0));
+        teleport.is_mock_or_simulated = true;
+        assert!(trip.eng.push_event(SensorEvent::Gnss(teleport)));
+        let sol = trip.eng.flush(t);
+        assert_eq!(sol.integrity, IntegrityState::ConfirmedSpoof);
+        assert!(trip.eng.track.is_accused(t));
+    }
+
+    #[test]
+    fn osnma_proof_clears_accused_track_without_stops() {
+        let mut trip = Trip::new(15.0);
+        for s in 0..100 {
+            if s == 60 {
+                trip.spoofed_speed = 5.0;
+            }
+            trip.be_pulled(s);
+        }
+        assert_eq!(
+            trip.eng.last_solution().integrity,
+            IntegrityState::ConfirmedSpoof
+        );
+        // Feed 4 clean OSNMA-verified epochs while continuing straight with no stops.
+        let mut t = trip.k * 10_000_000 + 1_000_000_000;
+        for _ in 0..4 {
+            t += 1_000_000_000;
+            let mut raw = clean_raw(t, 0.0, 0.0, 2.0);
+            raw.osnma_status = 1;
+            let mut fix = east_fix(t, 20.0);
+            (fix.lat_deg, fix.lon_deg, fix.alt_ellipsoid_m) =
+                test_origin().enu_to_lla(trip.position + trip.position_error);
+            trip.eng.push_event(SensorEvent::RawGnss(raw));
+            trip.eng.push_event(SensorEvent::Gnss(fix));
+            trip.eng.flush(t);
+        }
+        assert!(!trip.eng.track.is_accused(t));
     }
 
     /// Wrong headings used to end in an accusation for good, with a car at 1000 m/s.

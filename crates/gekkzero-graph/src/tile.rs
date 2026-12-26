@@ -164,7 +164,8 @@ impl<'a> TileView<'a> {
             vertices += u64::from(count);
             // Rounding a vertex to 5 cm moves it by at most 3.5 cm.
             let tolerance_m = 0.06 + 0.071 * f64::from(count - 1);
-            if e.v_node >= self.node_count
+            if e.u_node >= self.node_count
+                || e.v_node >= self.node_count
                 || (f64::from(e.len_dm) * 0.1 - len_m).abs() > tolerance_m
             {
                 return false;

@@ -21,7 +21,7 @@ use gekkzero_core::types::{
 };
 use gekkzero_fusion::{EngineConfig, GekkZeroEngine};
 
-pub const GEKKZERO_ABI_VERSION: u32 = 1;
+pub const GEKKZERO_ABI_VERSION: u32 = 2;
 
 pub const GEKKZERO_OK: i32 = 0;
 pub const GEKKZERO_ERR_INVALID_ARG: i32 = -1;

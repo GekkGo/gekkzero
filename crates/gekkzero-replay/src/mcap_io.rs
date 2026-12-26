@@ -18,6 +18,11 @@ use mcap::{Channel, McapError, Message, Schema, Writer};
 use crate::wire;
 
 pub const MAX_MCAP_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_MCAP_RECORD_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_DECOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_JSONL_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_JSONL_LINE_BYTES: usize = 64 * 1024;
+pub const MAX_EVENTS: usize = 5_000_000;
 const TOPIC_RAW: &str = "/gekkzero/raw_events";
 const SCHEMA_NAME: &str = "gekkzero.v1.raw";
 
@@ -80,6 +85,9 @@ fn write_error(e: McapError) -> String {
 pub fn read_scenario_mcap(path: &Path) -> Result<Vec<SensorEvent>, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("MCAP path is not a regular file".into());
+    }
     if meta.len() > MAX_MCAP_BYTES {
         return Err(format!(
             "MCAP file {} bytes exceeds {MAX_MCAP_BYTES} byte safety cap",
@@ -92,9 +100,10 @@ pub fn read_scenario_mcap(path: &Path) -> Result<Vec<SensorEvent>, String> {
         LinearReaderOptions::default()
             .with_validate_chunk_crcs(true)
             .with_validate_data_section_crc(true)
-            .with_record_length_limit(MAX_MCAP_BYTES as usize),
+            .with_record_length_limit(MAX_MCAP_RECORD_BYTES),
     );
     let mut out = Vec::new();
+    let mut total_bytes: u64 = 0;
     while let Some(event) = reader.next_event() {
         let msg = match event.map_err(|e| e.to_string())? {
             MessageReadEvent::ReadRequest(n) => {
@@ -110,6 +119,22 @@ pub fn read_scenario_mcap(path: &Path) -> Result<Vec<SensorEvent>, String> {
         {
             continue;
         }
+        if msg.data.len() > MAX_JSONL_LINE_BYTES {
+            return Err(format!(
+                "message {}: {} bytes exceeds {MAX_JSONL_LINE_BYTES} byte safety cap",
+                out.len(),
+                msg.data.len()
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(msg.data.len() as u64);
+        if total_bytes > MAX_DECOMPRESSED_BYTES {
+            return Err(format!(
+                "MCAP payload exceeds {MAX_DECOMPRESSED_BYTES} byte safety cap"
+            ));
+        }
+        if out.len() >= MAX_EVENTS {
+            return Err(format!("MCAP exceeds {MAX_EVENTS} event safety cap"));
+        }
         let ev = wire::from_json(&msg.data).map_err(|e| format!("message {}: {e}", out.len()))?;
         out.push(ev);
     }
@@ -120,19 +145,66 @@ pub fn read_scenario_mcap(path: &Path) -> Result<Vec<SensorEvent>, String> {
 /// that cannot link this crate can log its sensor events like this.
 pub fn read_events_jsonl(path: &Path) -> Result<Vec<SensorEvent>, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("JSONL path is not a regular file".into());
+    }
+    if meta.len() > MAX_JSONL_BYTES {
+        return Err(format!(
+            "JSONL file {} bytes exceeds {MAX_JSONL_BYTES} byte safety cap",
+            meta.len()
+        ));
+    }
+    let mut reader = BufReader::new(file.take(MAX_JSONL_BYTES));
+    let mut buf = String::new();
     let mut out = Vec::new();
-    for (i, line) in BufReader::new(file).lines().enumerate() {
-        let line = line.map_err(|e| format!("line {}: {e}", i + 1))?;
+    let mut line_no = 0usize;
+    loop {
+        buf.clear();
+        let read = (&mut reader)
+            .take(MAX_JSONL_LINE_BYTES as u64 + 1)
+            .read_line(&mut buf)
+            .map_err(|e| format!("line {}: {e}", line_no + 1))?;
+        if read == 0 {
+            break;
+        }
+        line_no += 1;
+        if buf.len() > MAX_JSONL_LINE_BYTES {
+            return Err(format!(
+                "line {line_no}: exceeds {MAX_JSONL_LINE_BYTES} byte safety cap"
+            ));
+        }
         // Some Windows editors put a byte-order mark in front of the text.
-        let line = line.strip_prefix('\u{feff}').unwrap_or(&line);
+        let line = buf.strip_prefix('\u{feff}').unwrap_or(&buf);
         if !line.trim().is_empty() {
+            if out.len() >= MAX_EVENTS {
+                return Err(format!("JSONL exceeds {MAX_EVENTS} event safety cap"));
+            }
             let ev = wire::from_json(line.as_bytes()).map_err(|e| {
                 // The parser sees one line at a time and would call each of them line 1.
                 let reason = e.to_string().replace(" at line 1 column ", " at column ");
-                format!("line {}: {reason}", i + 1)
+                format!("line {line_no}: {reason}")
             })?;
             out.push(ev);
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_jsonl_line_is_refused() {
+        let path = std::env::temp_dir().join(format!(
+            "gekkzero_oversized_line_{}.jsonl",
+            std::process::id()
+        ));
+        let line = format!("{}\n", "x".repeat(MAX_JSONL_LINE_BYTES + 16));
+        std::fs::write(&path, line).unwrap();
+        let err = read_events_jsonl(&path).unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(err.contains("safety cap"), "unexpected error: {err}");
+    }
 }

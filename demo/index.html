@@ -1700,6 +1700,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       // Keep the track and the ring between the legend and the status line.
       const legend = document.querySelector(".legend"), hud = document.querySelector(".hud-banner");
       const top = legend.offsetTop + legend.offsetHeight, bottom = h - hud.offsetTop;
+      if (h - top - bottom <= 16) return;
       const scale = Math.min(w / spanX, (h - top - bottom) / spanY);
       const cx = (minX + maxX) * 0.5;
       const cy = (minY + maxY) * 0.5 + (top - bottom) / (2 * scale);

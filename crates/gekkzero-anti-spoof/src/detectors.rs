@@ -437,9 +437,14 @@ impl LayerState {
         let mut teleport_tripped = false;
         if !suppress_teleport_gate && self.has_prev_fix {
             let dt_s = (fix.mono_ns.saturating_sub(self.prev_fix_mono_ns)) as f64 * 1e-9;
-            if dt_s > 0.1 && dt_s < 5.0 {
+            if dt_s > 0.1 {
                 let d_m = (fix_enu - self.prev_fix_enu).norm();
-                if d_m / dt_s > self.cfg.max_physical_speed_mps {
+                let max_spd = if dt_s < 5.0 {
+                    self.cfg.max_physical_speed_mps
+                } else {
+                    self.cfg.max_physical_speed_mps.max(350.0)
+                };
+                if d_m / dt_s > max_spd {
                     ev.hard_veto = true;
                     ev.fault_reasons |= fault_reasons::TELEPORT_VELOCITY;
                     l0_trip = true;

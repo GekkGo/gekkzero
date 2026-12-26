@@ -214,6 +214,7 @@ impl TrustFsm {
                     self.state = IntegrityState::RecoveryAcquisition;
                     self.recovery_start_ns = mono_ns;
                 } else if self.from_spoof_recovery {
+                    self.spoof_backoff_level = self.spoof_backoff_level.saturating_add(1).min(3);
                     self.state = IntegrityState::ConfirmedSpoof;
                 } else {
                     self.state = IntegrityState::SuspectSpoof;
@@ -241,7 +242,16 @@ impl TrustFsm {
                 }
             }
             IntegrityState::ConfirmedSpoof => {
-                if n_layers == 0 && !ev.jamming_detected && !ev.multipath_detected && !ev.unresolved
+                if ev.osnma_verified {
+                    self.osnma_verified_streak.grow(mono_ns);
+                } else {
+                    self.osnma_verified_streak = Streak::NONE;
+                }
+                let crypto_cleared = self.osnma_verified_streak.epochs >= 3;
+                if n_layers == 0
+                    && !ev.jamming_detected
+                    && !ev.multipath_detected
+                    && (!ev.unresolved || crypto_cleared)
                 {
                     if self.clear_streak.grow(mono_ns) >= 3 {
                         self.state = IntegrityState::RecoveryAcquisition;
@@ -359,6 +369,12 @@ impl TrustFsm {
         }
     }
 
+    /// Consecutive epochs authenticated by Galileo OSNMA (or equivalent cryptographic proof).
+    #[inline]
+    pub fn osnma_verified_epochs(&self) -> u8 {
+        self.osnma_verified_streak.epochs
+    }
+
     /// Suppress `TELEPORT_VELOCITY` ONLY on the very first fix exiting a non-spoof outage.
     #[inline]
     pub fn should_suppress_raw_pos_gate(&self) -> bool {
@@ -469,5 +485,48 @@ mod tests {
             fsm.on_gnss_evidence(k * SECOND, &evidence(LAYER_3_BIT));
         }
         assert_eq!(fsm.state, IntegrityState::ConfirmedSpoof);
+    }
+
+    #[test]
+    fn osnma_proof_clears_unresolved_confirmed_spoof() {
+        let mut fsm = nominal_fsm();
+        let mut veto = evidence(0);
+        veto.hard_veto = true;
+        fsm.on_gnss_evidence(2 * SECOND, &veto);
+        assert_eq!(fsm.state, IntegrityState::ConfirmedSpoof);
+        let mut verified = evidence(0);
+        verified.unresolved = true;
+        verified.osnma_verified = true;
+        // Epochs 3 & 4 stay in ConfirmedSpoof; epoch 5 reaches 3 verified epochs and clears.
+        fsm.on_gnss_evidence(3 * SECOND, &verified);
+        assert_eq!(fsm.state, IntegrityState::ConfirmedSpoof);
+        fsm.on_gnss_evidence(4 * SECOND, &verified);
+        assert_eq!(fsm.state, IntegrityState::ConfirmedSpoof);
+        fsm.on_gnss_evidence(5 * SECOND, &verified);
+        assert_eq!(fsm.state, IntegrityState::ConfirmedSpoof);
+        fsm.on_gnss_evidence(6 * SECOND, &verified);
+        assert_eq!(fsm.state, IntegrityState::ConfirmedSpoof);
+        fsm.on_gnss_evidence(7 * SECOND, &verified);
+        assert_eq!(fsm.state, IntegrityState::RecoveryAcquisition);
+        assert!(fsm.osnma_verified_epochs() >= 3);
+    }
+
+    #[test]
+    fn jam_after_spoof_with_flagged_fix_steps_backoff() {
+        let mut fsm = nominal_fsm();
+        let mut veto = evidence(0);
+        veto.hard_veto = true;
+        fsm.on_gnss_evidence(2 * SECOND, &veto);
+        assert_eq!(fsm.state, IntegrityState::ConfirmedSpoof);
+        assert_eq!(fsm.spoof_backoff_level, 0);
+        for t in 3..=5 {
+            fsm.on_gnss_evidence(t * SECOND, &evidence(0));
+        }
+        assert_eq!(fsm.state, IntegrityState::RecoveryAcquisition);
+        fsm.on_tick(10 * SECOND);
+        assert_eq!(fsm.state, IntegrityState::JammedDenied);
+        fsm.on_gnss_evidence(11 * SECOND, &evidence(LAYER_3_BIT));
+        assert_eq!(fsm.state, IntegrityState::ConfirmedSpoof);
+        assert_eq!(fsm.spoof_backoff_level, 1);
     }
 }
