@@ -19,3 +19,7 @@ path = "src/main.rs"
 [dependencies]
 libm.workspace = true
 gekkzero-graph.workspace = true
+
+[dev-dependencies]
+gekkzero-core.workspace = true
+gekkzero-fusion.workspace = true

@@ -16,3 +16,4 @@ categories.workspace = true
 libm.workspace = true
 gekkzero-core.workspace = true
 gekkzero-anti-spoof.workspace = true
+gekkzero-graph.workspace = true

@@ -9,6 +9,7 @@
 Inertial dead reckoning, a 24-state error-state Kalman filter and layered GNSS integrity checks,<br>in `no_std` Rust with no heap allocation.
 
 [![CI](https://github.com/GekkGo/gekkzero/actions/workflows/ci.yml/badge.svg)](https://github.com/GekkGo/gekkzero/actions)
+[![Release v0.2.0](https://img.shields.io/github/v/release/GekkGo/gekkzero?color=111111)](https://github.com/GekkGo/gekkzero/releases/latest)
 [![License: Apache-2.0 OR MIT](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-111111.svg)](#license-and-data-hygiene)
 [![Rust 2024](https://img.shields.io/badge/rust-2024%20%7C%20no__std-111111.svg)](#workspace)
 [![WASM 47.3 KiB gzipped](https://img.shields.io/badge/wasm32-47.3%20KiB%20gzipped-267858.svg)](#quick-start)
@@ -71,6 +72,16 @@ Run the benchmark:
 cargo run --release -p gekkzero-cli -- bench --verify-determinism
 ```
 
+Minimal Rust loop (see [crates/gekkzero-ffi/examples/basic.c](crates/gekkzero-ffi/examples/basic.c) for C11/C++11):
+
+```rust
+use gekkzero_fusion::{EngineConfig, GekkZeroEngine};
+
+let mut engine = GekkZeroEngine::new(EngineConfig::default());
+engine.push_event(sensor_event); // false if implausible/NaN (C ABI returns -4)
+let sol = engine.step(now_mono_ns); // check sol.integrity, sol.hpl_m, sol.nav_mode
+```
+
 ## Architecture
 
 The diagrams follow UML 2.5 concepts and are written in Mermaid, so GitHub renders them and they are reviewed like code. Mermaid has no native component, deployment or activity notation, so those views use flowcharts.
@@ -110,6 +121,7 @@ flowchart BT
     spoof --> core
     fusion --> core
     fusion --> spoof
+    fusion --> graph_
     hosts --> fusion
     replay --> fusion
     tools --> replay
@@ -117,7 +129,7 @@ flowchart BT
     graphc --> graph_
 ```
 
-`gekkzero-graph` is deliberately independent: the matcher is not yet connected to the engine.
+`GekkZeroEngine` integrates `gekkzero-graph` directly via zero-alloc `update_map_match_*` and `apply_map_match_*` methods (opt-in via `EngineConfig::has_map_graph`).
 
 ### Domain model
 
@@ -519,7 +531,7 @@ Independent layers each look at a different physical observable. Layer 6 combine
 | Crate | Purpose | Guarantees |
 | --- | --- | --- |
 | [`gekkzero-core`](crates/gekkzero-core) | ENU/FLU math, Somigliana gravity, virtual-temp baro, EGM2008 helper, **26-nom / 24-err FEJ-ESKF**, `ShadowPropagator`, $`\chi^2`$/CUSUM/Solution Separation, `ChaCha8Rng` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
-| [`gekkzero-graph`](crates/gekkzero-graph) | Pure S2-Hilbert encoder (L13–L15, verified against Google `s2geometry`; points exactly on a cell edge may differ), `.ggtile` v2 (`GGGT`) codec + archive validator, Tier 3 `GraphMatcher` (not connected to the engine yet) | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
+| [`gekkzero-graph`](crates/gekkzero-graph) | Pure S2-Hilbert encoder (L13–L15, verified against Google `s2geometry`; points exactly on a cell edge may differ), `.ggtile` v2 (`GGGT`) codec + archive validator, Tier 3 `GraphMatcher` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
 | [`gekkzero-anti-spoof`](crates/gekkzero-anti-spoof) | Layers 0–6 integrity detectors, 2D RF classifier, `i128` clock tracker, `AccusedTrack`, outage-aware `TrustFsm` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
 | [`gekkzero-fusion`](crates/gekkzero-fusion) | Bounded monotonic reorder queue, `BaroTracker`, `ThermalBiasSpline`, `MotionCueDetector`, `RestDetector`, `HeadingAligner`, `GekkZeroEngine` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
 | [`gekkzero-runtime`](crates/gekkzero-runtime) | Host `rtrb 0.4.1` wait-free SPSC rings with bounded per-tick drain (`64` × streams, merged by timestamp) & drop accounting | `std`, `#![forbid(unsafe_code)]` |
@@ -570,7 +582,7 @@ Reproduce locally with `cargo run --release -p gekkzero-cli -- bench --verify-de
 ### Implementation notes
 - **`gekkzero-ffi` unwind policy:** Workspace `[profile.release]` uses `panic = "abort"`. Host callers requiring `catch_unwind` containment must compile `gekkzero-ffi` with `panic = "unwind"`.
 - **`.ggtile` dev digest:** `gekkzero-graphc` currently writes a non-cryptographic FNV1a-256 digest explicitly tagged `digest_algo = 0` (`BLAKE3` is planned for `digest_algo = 1`). `TileHeaderV2::verify_digest` checks it. It finds corruption, not tampering.
-- **Roadmap vs. shipped:** Today's workspace delivers `v0.2` (field robustness, anti-spoofing hardening, C ABI v2, `.ggtile` v2 / standalone Tier 3 matcher). Planned next: connecting Tier 3 to the engine, OSM/Overture full-city compiler, real dual-phone RTK `gekkzero-dubai-bench`, UniFFI Swift/Kotlin packages, optional off-RT `full-fgo` banded-Cholesky smoother, and `rclrs` ROS 2 / MAVLink (`#232`/`#331`) adapters.
+- **Roadmap vs. shipped:** Today's workspace delivers `v0.2` (field robustness, anti-spoofing hardening, C ABI v2, `.ggtile` v2, and Rust `GraphMatcher` integration in `GekkZeroEngine`). Planned next: exposing map matching on C ABI/WASM, OSM/Overture full-city compiler, public real-world dataset loaders (GSDC / UrbanNav / TEXBAT) and RTK `gekkzero-dubai-bench`, UniFFI Swift/Kotlin packages, optional off-RT `full-fgo` banded-Cholesky smoother, and `rclrs` ROS 2 / MAVLink (`#232`/`#331`) adapters.
 
 ### Build and verify
 
@@ -652,7 +664,7 @@ erDiagram
 
 - Version `0.2`. Interfaces may change before `1.0`.
 - Every number here comes from simulated drives. Real recorded drives with reference positions are the most valuable missing piece.
-- The road matcher and map tiles are not connected to the engine.
+- The road matcher is wired into the Rust engine (`update_map_match_*` / `apply_map_match_*`); C ABI/WASM bindings and a full-city OSM compiler are not built yet.
 - On a single-antenna phone, detection of a well-matched false signal cannot be guaranteed.
 - Not certified for safety-of-life use.
 

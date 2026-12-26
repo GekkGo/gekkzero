@@ -162,7 +162,8 @@ fn bench(args: &Args, out: &mut impl Write) -> Result<(), Error> {
     let verify = args.get("--verify-determinism").is_some();
     writeln!(
         out,
-        "GekkZero v0.1 Benchmark Scorecard (CapabilityTier::{tier:?}, deterministic seed={seed})"
+        "GekkZero v{} Benchmark Scorecard (CapabilityTier::{tier:?}, deterministic seed={seed})",
+        env!("CARGO_PKG_VERSION")
     )?;
     writeln!(
         out,
