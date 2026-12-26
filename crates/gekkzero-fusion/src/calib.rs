@@ -203,3 +203,95 @@ impl MotionCueDetector {
         self.lp_gyro
     }
 }
+
+/// How far the velocity of a receiver lags behind: some smooth it over a second or more. As long as
+/// the car speeds up the error stays, so it must not pass for noise that averages out.
+#[derive(Clone, Copy, Debug)]
+pub struct VelocityDelay {
+    seconds: f64,
+    var: f64,
+}
+
+impl VelocityDelay {
+    /// What any receiver may do (1σ).
+    const PRIOR_STD: f64 = 1.0;
+    const USABLE_STD: f64 = 0.5;
+    const MIN_STD: f64 = 0.1;
+    const MAX_S: f64 = 1.5;
+
+    pub const fn new() -> Self {
+        Self {
+            seconds: 0.0,
+            var: Self::PRIOR_STD * Self::PRIOR_STD,
+        }
+    }
+
+    pub fn seconds(&self) -> f64 {
+        self.seconds
+    }
+
+    pub fn std(&self) -> f64 {
+        libm::sqrt(self.var)
+    }
+
+    pub fn rms(&self) -> f64 {
+        libm::sqrt(self.seconds * self.seconds + self.var)
+    }
+
+    /// The delay to compensate for, and the 1σ of what is left. A guess from a few noisy velocities
+    /// would pull the car out of every long bend, so it does not count yet.
+    pub fn correction(&self) -> (f64, f64) {
+        if self.var < Self::USABLE_STD * Self::USABLE_STD {
+            (self.seconds, self.std())
+        } else {
+            (0.0, self.rms())
+        }
+    }
+
+    /// `elapsed_s` later the host may be using another receiver.
+    pub fn forget(&mut self, elapsed_s: f64) {
+        self.var = (self.var + 1e-4 * elapsed_s).min(Self::PRIOR_STD * Self::PRIOR_STD);
+    }
+
+    /// Learn from a velocity change of which the receiver is `missing` some (m/s, variance `var` per
+    /// axis) in spite of the delay assumed so far, while the acceleration changed by `change`.
+    pub fn observe(&mut self, missing: Vec3, var: f64, change: Vec3) {
+        let change_sq = change.x * change.x + change.y * change.y;
+        if change_sq < 0.04 {
+            return;
+        }
+        let k = self.var / (self.var + var / change_sq);
+        let missing_s = (missing.x * change.x + missing.y * change.y) / change_sq;
+        self.seconds += k * missing_s;
+        self.seconds = self.seconds.clamp(0.0, Self::MAX_S);
+        self.var = ((1.0 - k) * self.var).max(Self::MIN_STD * Self::MIN_STD);
+    }
+}
+
+impl Default for VelocityDelay {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_delay_of_a_receiver_is_learned() {
+        for delay_s in [0.0, 0.7] {
+            let mut delay = VelocityDelay::new();
+            for k in 0..60 {
+                let t = f64::from(k);
+                let change = Vec3::new(2.0 * libm::sin(0.7 * t), 2.0 * libm::cos(0.4 * t), 0.0);
+                let noise = Vec3::new(0.3 * libm::sin(2.1 * t), 0.3 * libm::cos(1.7 * t), 0.0);
+                let missing = change.scale(delay_s - delay.seconds());
+                delay.forget(1.0);
+                delay.observe(missing + noise, 0.25, change);
+            }
+            assert!((delay.seconds() - delay_s).abs() < 0.1, "{delay:?}");
+            assert!((0.09..0.2).contains(&delay.std()), "{delay:?}");
+        }
+    }
+}

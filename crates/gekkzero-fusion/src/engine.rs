@@ -18,7 +18,7 @@ use gekkzero_core::types::{
 
 use crate::align::HeadingAligner;
 use crate::baro::BaroTracker;
-use crate::calib::{ImuBias, MotionCueDetector, ThermalBiasSpline};
+use crate::calib::{ImuBias, MotionCueDetector, ThermalBiasSpline, VelocityDelay};
 use crate::history::{Gain, MotionHistory};
 use crate::reorder::ReorderQueue;
 use crate::rest::{RestDetector, Verdict};
@@ -38,9 +38,6 @@ const MIN_BEND_SPEED: f64 = 3.0;
 const MAX_SIDEWAYS_ERROR_MPS2: f64 = 1.2;
 /// So many fixes in a row must show a car that moves sideways before its mounting is dropped.
 const MAX_SIDEWAYS_FIXES: u8 = 3;
-/// Receivers smooth the velocity, so it lags behind by up to about this long. As long as the car
-/// speeds up, so does the error; it must not pass for noise that averages out.
-const VELOCITY_LAG_S: f64 = 1.0;
 /// GNSS speed (m/s) that a standing car may show.
 const MAX_SPEED_ERROR_AT_REST: f64 = 0.8;
 /// The local tangent plane follows the vehicle once it is this far from the plane's origin.
@@ -109,6 +106,7 @@ pub struct GekkZeroEngine {
     last_handled_ns: u64,
     sideways_fixes: u8,
     last_gnss_ns: u64,
+    velocity_delay: VelocityDelay,
     /// `(mono_ns, utc_ns)` of the last trusted fix.
     utc_anchor: Option<(u64, u64)>,
     last_gyro: Vec3,
@@ -153,6 +151,7 @@ impl GekkZeroEngine {
             last_handled_ns: 0,
             sideways_fixes: 0,
             last_gnss_ns: 0,
+            velocity_delay: VelocityDelay::new(),
             utc_anchor: None,
             last_gyro: Vec3::ZERO,
             last_accel: Vec3::new(0.0, 0.0, 9.7897),
@@ -463,8 +462,12 @@ impl GekkZeroEngine {
 
     /// Horizontal acceleration that is more than GNSS sees must be a levelling error.
     fn level(&mut self, velocity: Vec3, std: f64, gain: Gain) {
+        // Long enough for the noise of two velocities to matter little: only what is too much
+        // counts, so noise would tilt the level towards every real acceleration.
+        let noise = core::f64::consts::SQRT_2 * std;
+        let window_s = (4.0 * noise / self.eskf.accel_std_mps2()).clamp(0.8, 3.8);
         let Some((last_velocity, last_gain, dt)) =
-            since_last(&mut self.last_velocity, velocity, gain)
+            since_last(&mut self.last_velocity, velocity, gain, window_s)
         else {
             return;
         };
@@ -472,16 +475,33 @@ impl GekkZeroEngine {
         let felt = (gain.velocity - last_gain.velocity).scale(1.0 / dt);
         let real = libm::hypot(real.x, real.y);
         let excess = felt.scale((1.0 - real / libm::hypot(felt.x, felt.y).max(1e-6)).max(0.0));
-        // GNSS may notice a second late that the acceleration has changed.
-        let change = (felt - self.history.in_last_second(last_gain.mono_ns)).norm();
-        let real_std = core::f64::consts::SQRT_2 * std / dt + VELOCITY_LAG_S * change;
-        let before = self.eskf.accel_std_mps2();
+        let change = self.history.in_last_second(gain.mono_ns)
+            - self.history.in_last_second(last_gain.mono_ns);
+        let real_std = (noise + self.velocity_delay.rms() * change.norm()) / dt;
         self.eskf
             .update_level([excess.x, excess.y], real + real_std);
-        if self.eskf.accel_std_mps2() < 0.7 * before {
-            // The frame in which the gain was measured has changed.
-            self.aligner = HeadingAligner::new();
-        }
+    }
+
+    /// Compare the speed changes GNSS reports with those the car felt, to find the lag.
+    fn learn_delay(&mut self, g: &GnssFix) {
+        let Some(gain) = self.history.at(g.mono_ns).filter(|_| g.has_velocity) else {
+            return;
+        };
+        let velocity = Vec3::new(g.vel_enu_mps[0] as f64, g.vel_enu_mps[1] as f64, 0.0);
+        let Some((last_velocity, last_gain, dt)) =
+            since_last(&mut self.last_velocity, velocity, gain, 1.8)
+        else {
+            return;
+        };
+        let change = self.history.in_last_second(gain.mono_ns)
+            - self.history.in_last_second(last_gain.mono_ns);
+        let missing = (gain.velocity - last_gain.velocity)
+            - (velocity - last_velocity)
+            - change.scale(self.velocity_delay.seconds());
+        let std = g.speed_acc_mps.max(0.3) as f64;
+        let tilt = self.eskf.accel_std_mps2() * dt;
+        self.velocity_delay
+            .observe(missing, 2.0 * std * std + tilt * tilt, change);
     }
 
     /// Compare the speed changes GNSS reports with those the phone felt, to find its heading.
@@ -499,7 +519,7 @@ impl GekkZeroEngine {
             (v, std, gain, self.history.in_last_second(g.mono_ns))
         } else {
             // Between two fixes the errors of the position mostly cancel.
-            let Some((p0, gain0, dt)) = since_last(&mut self.last_fix, fix_enu, gain) else {
+            let Some((p0, gain0, dt)) = since_last(&mut self.last_fix, fix_enu, gain, 0.8) else {
                 return;
             };
             let mean = Gain {
@@ -523,7 +543,8 @@ impl GekkZeroEngine {
             self.eskf
                 .align_heading(found.yaw, found.tilt_accel, found.cov);
             // Without a heading the velocity followed GNSS alone, and its lag.
-            let lag = self.history.in_last_second(self.state_ns).norm() * VELOCITY_LAG_S;
+            let change = self.history.in_last_second(self.state_ns).norm();
+            let lag = change * self.velocity_delay.rms();
             self.eskf.widen_horizontal_velocity(lag);
             self.restart_history();
             self.shadow.active = false;
@@ -763,6 +784,10 @@ impl GekkZeroEngine {
             )
         };
         let meas_enu = fix_enu + moved;
+        // The errors of successive fixes repeat: ten in one second tell no more than one.
+        let since_last_s = g.mono_ns.saturating_sub(self.last_gnss_ns) as f64 * 1e-9;
+        let repeats = 1.0 / since_last_s.clamp(1e-3, 1.0);
+        self.last_gnss_ns = self.last_gnss_ns.max(g.mono_ns);
         // An unrecorded second may hide 2 m/s of acceleration.
         let h_sig = (g.h_acc_m.max(2.0)) as f64 + missing_s * missing_s;
         let v_sig = (g.v_acc_m.max(4.0)) as f64;
@@ -777,25 +802,24 @@ impl GekkZeroEngine {
                 g.vel_enu_mps[1] as f64,
                 g.vel_enu_mps[2] as f64,
             );
-        let lag = self.history.in_last_second(g.mono_ns);
-        let mut lag = Vec3::new(lag.x, lag.y, 0.0).scale(VELOCITY_LAG_S);
+        let change = self.history.in_last_second(g.mono_ns);
+        let change = Vec3::new(change.x, change.y, 0.0);
         let mut v_sig_g = (g.speed_acc_mps.max(0.5)) as f64 + 2.0 * missing_s + unknown_dv;
-        if !self.eskf.heading_known {
-            // The direction of the lag is unknown as well.
-            v_sig_g = libm::hypot(v_sig_g, lag.norm());
-            lag = Vec3::ZERO;
-        }
+        self.velocity_delay.forget(since_last_s.min(60.0));
+        let (vel_enu, lag) = if self.eskf.heading_known {
+            let (delay_s, std_s) = self.velocity_delay.correction();
+            (vel_enu + change.scale(delay_s), change.scale(std_s))
+        } else {
+            // Not even the direction of the lag is known.
+            v_sig_g = libm::hypot(v_sig_g, change.norm() * self.velocity_delay.rms());
+            (vel_enu, Vec3::ZERO)
+        };
         let vz_sig = v_sig_g * 1.5;
         let r_vel = Mat3([
             [v_sig_g * v_sig_g + lag.x * lag.x, lag.x * lag.y, 0.0],
             [lag.x * lag.y, v_sig_g * v_sig_g + lag.y * lag.y, 0.0],
             [0.0, 0.0, vz_sig * vz_sig],
         ]);
-        // The errors of successive fixes repeat: ten in one second tell no more than one.
-        let since_last_s = g.mono_ns.saturating_sub(self.last_gnss_ns) as f64 * 1e-9;
-        let repeats = 1.0 / since_last_s.clamp(1e-3, 1.0);
-        self.last_gnss_ns = self.last_gnss_ns.max(g.mono_ns);
-
         let mut stands = false;
         if g.has_velocity {
             let speed = libm::hypot(g.vel_enu_mps[0] as f64, g.vel_enu_mps[1] as f64);
@@ -994,7 +1018,9 @@ impl GekkZeroEngine {
 
         match action.state {
             IntegrityState::Nominal | IntegrityState::DegradedMultipath => {
-                if !self.eskf.heading_known {
+                if self.eskf.heading_known {
+                    self.learn_delay(g);
+                } else {
                     self.find_heading(g, fix_enu);
                 }
                 self.use_course();
@@ -1175,19 +1201,20 @@ impl GekkZeroEngine {
     }
 }
 
-/// Exchange the reference `(vector, gain)` for a new one once it is about a second old. Returns the
-/// old one and its age in seconds, unless a change since then would say little.
+/// Exchange the reference `(vector, gain)` for a new one once it is `min_age_s` old. Returns the old
+/// one and its age in seconds, unless a change since then would say little.
 fn since_last(
     reference: &mut Option<(Vec3, Gain)>,
     now: Vec3,
     gain: Gain,
+    min_age_s: f64,
 ) -> Option<(Vec3, Gain, f64)> {
     let age_s = |then: &Gain| gain.mono_ns.saturating_sub(then.mono_ns) as f64 * 1e-9;
-    if reference.is_some_and(|(_, then)| age_s(&then) < 0.8) {
+    if reference.is_some_and(|(_, then)| age_s(&then) < min_age_s) {
         return None;
     }
     let (last, then) = reference.replace((now, gain))?;
-    (age_s(&then) <= 5.0).then(|| (last, then, age_s(&then)))
+    (age_s(&then) <= 5.0 + min_age_s).then(|| (last, then, age_s(&then)))
 }
 
 /// Hosts report a missing accuracy as `0` (Android), a negative number (iOS) or NaN. Each of them
@@ -1800,6 +1827,8 @@ mod tests {
         has_velocity: bool,
         /// Time constant with which the receiver smooths the velocity.
         smoothing_s: f64,
+        /// Up to this much is wrong with every reported velocity.
+        velocity_noise: f64,
         reported_velocity: Vec3,
     }
 
@@ -1820,6 +1849,7 @@ mod tests {
                 fixes_per_s: 1,
                 has_velocity: true,
                 smoothing_s: 0.01,
+                velocity_noise: 0.0,
                 reported_velocity: Vec3::ZERO,
             }
         }
@@ -1876,7 +1906,11 @@ mod tests {
                     let mut fix = east_fix(t, 0.0);
                     (fix.lat_deg, fix.lon_deg, fix.alt_ellipsoid_m) =
                         test_origin().enu_to_lla(self.position);
-                    let v = self.reported_velocity;
+                    let noise = |x: u64| {
+                        let hash = (self.k + x).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
+                        (hash as f64 / f64::from(1 << 23) - 1.0) * self.velocity_noise
+                    };
+                    let v = self.reported_velocity + Vec3::new(noise(1), noise(2), 0.0);
                     fix.vel_enu_mps = [v.x as f32, v.y as f32, 0.0];
                     fix.has_velocity = self.has_velocity;
                     self.eng.push_event(SensorEvent::Gnss(fix));
@@ -1942,6 +1976,37 @@ mod tests {
                     assert!(error.abs() < 0.4, "{pull_away}: {error}");
                 }
                 trip.drive(10.0, 0.0, assert_nominal);
+            }
+        }
+    }
+
+    /// Noise can suggest a lag that the receiver does not have, and in a long bend nothing refutes it.
+    #[test]
+    fn a_doubtful_lag_does_not_bend_the_track() {
+        let mut trip = Trip::new(25.0);
+        trip.drive(5.0, 0.0, |_| {});
+        let change = Vec3::new(0.3, 0.0, 0.0);
+        trip.eng.velocity_delay.observe(change, 0.1, change);
+        assert!(trip.eng.velocity_delay.seconds() > 0.4);
+        trip.turn_rate = 0.05;
+        trip.drive(60.0, 0.0, |_| {});
+        assert!(trip.horizontal_error() < 0.5, "{}", trip.horizontal_error());
+    }
+
+    /// Only acceleration beyond what GNSS sees counts as a tilt. Ten noisy velocities a second must
+    /// not make up some on a winding road.
+    #[test]
+    fn velocity_noise_does_not_tilt_the_level() {
+        for yaw in [0.25, 0.95, 2.35] {
+            let mut trip = Trip::new(20.0);
+            trip.yaw = yaw;
+            trip.fixes_per_s = 10;
+            trip.velocity_noise = 0.35;
+            for k in 0..50 {
+                let t = 0.5 * f64::from(k);
+                trip.turn_rate = 0.035 * libm::sin(0.12 * t);
+                trip.drive(0.5, 0.2 * libm::cos(0.09 * t), |_| {});
+                assert!(trip.tilt_error() < 0.3, "{yaw}: {}", trip.tilt_error());
             }
         }
     }
@@ -2179,6 +2244,8 @@ mod tests {
                 let error = trip.speed_error(trip.eng.last_solution());
                 assert!(error.abs() < 0.3, "{error}");
             }
+            let delay_s = trip.eng.velocity_delay.seconds();
+            assert!((delay_s - 0.5).abs() < 0.15, "{delay_s}");
         }
     }
 

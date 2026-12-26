@@ -4,8 +4,8 @@
 use gekkzero_core::math::Vec3;
 
 const CAP: usize = 64;
-/// 64 entries this far apart reach back 3.2 s.
-const SPACING_NS: u64 = 50_000_000;
+/// 64 entries this far apart reach back 6.4 s.
+const SPACING_NS: u64 = 100_000_000;
 
 /// Velocity gained since an arbitrary start, and its time integral.
 #[derive(Clone, Copy, Debug)]
@@ -133,20 +133,20 @@ mod tests {
             history.advance(k * 10 * MS, Vec3::new(0.02, 0.0, 0.0));
         }
         let v_now = Vec3::new(v(10.0), 0.0, 0.0);
-        for lag_ms in [0u32, 7, 50, 133, 900, 3_100] {
+        for lag_ms in [0u32, 7, 50, 133, 900, 3_100, 6_200] {
             let t = 10.0 - f64::from(lag_ms) * 1e-3;
             let (dp, dv, missing) = history.since(10_000 * MS - u64::from(lag_ms) * MS, v_now);
-            assert!((dp.x - (p(10.0) - p(t))).abs() < 0.001, "{lag_ms}: {dp:?}");
+            assert!((dp.x - (p(10.0) - p(t))).abs() < 0.003, "{lag_ms}: {dp:?}");
             assert!((dv.x - (v(10.0) - v(t))).abs() < 1e-9, "{lag_ms}: {dv:?}");
             assert_eq!(missing, 0.0);
         }
         // Older than the ring: constant velocity before its first entry.
-        let (dp, _, missing) = history.since(6_000 * MS, v_now);
-        assert!((0.7..1.0).contains(&missing), "{missing}");
-        assert!((dp.x - (p(10.0) - p(6.0))).abs() < 1.0, "{dp:?}");
-        assert!(history.at(6_000 * MS).is_none());
+        let (dp, _, missing) = history.since(3_000 * MS, v_now);
+        assert!((0.5..0.8).contains(&missing), "{missing}");
+        assert!((dp.x - (p(10.0) - p(3.0))).abs() < 1.0, "{dp:?}");
+        assert!(history.at(3_000 * MS).is_none());
         // The gain within a second, also a while ago; before the ring there is none.
-        for (at_ms, dv) in [(10_000, 2.0), (9_300, 2.0), (6_000, 0.0)] {
+        for (at_ms, dv) in [(10_000, 2.0), (9_300, 2.0), (3_000, 0.0)] {
             let gained = history.in_last_second(at_ms * MS).x;
             assert!((gained - dv).abs() < 1e-9, "{at_ms}: {gained}");
         }
