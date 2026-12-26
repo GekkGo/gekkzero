@@ -42,6 +42,7 @@ jobs:
         run: |
           cargo test --locked --workspace --exclude gekkzero-wasm
           cargo test --locked --workspace --exclude gekkzero-wasm --release
+          cargo test --locked -p gekkzero-wasm
       - name: Benchmark quick suite (determinism & scorecard)
         run: cargo run --locked --release -p gekkzero-cli -- bench --verify-determinism
       - name: Tile compiler smoke test
@@ -49,22 +50,12 @@ jobs:
       - name: C header and static library
         run: |
           cargo build --locked --release -p gekkzero-ffi
-          cat <<'EOF' > "$RUNNER_TEMP/c_hdr_check.c"
-          #include <string.h>
-          #include "gekkzero.h"
-          int main(void) {
-            if (gekkzero_abi_version() != GEKKZERO_ABI_VERSION) return 1;
-            GekkZeroHandle *h = gekkzero_engine_create(GEKKZERO_TIER_RAW_GNSS);
-            if (!h) return 2;
-            GekkZeroPositionSolution sol;
-            memset(&sol, 0, sizeof(sol));
-            int rc = gekkzero_engine_flush(h, 1000000000ULL, &sol);
-            gekkzero_engine_destroy(h);
-            return rc == 0 ? 0 : 3;
-          }
-          EOF
-          cc -std=c11 -Wall -Wextra -Wpedantic -Icrates/gekkzero-ffi/include "$RUNNER_TEMP/c_hdr_check.c" target/release/libgekkzero_ffi.a -lm -lpthread -ldl -o "$RUNNER_TEMP/c_hdr_check"
-          "$RUNNER_TEMP/c_hdr_check"
+          FLAGS="-Wall -Wextra -Wpedantic -Werror -Icrates/gekkzero-ffi/include"
+          LIBS="target/release/libgekkzero_ffi.a -lm -lpthread -ldl"
+          cc -std=c11 $FLAGS crates/gekkzero-ffi/examples/basic.c $LIBS -o "$RUNNER_TEMP/basic_c"
+          "$RUNNER_TEMP/basic_c"
+          c++ -std=c++11 $FLAGS -x c++ crates/gekkzero-ffi/examples/basic.c -x none $LIBS -o "$RUNNER_TEMP/basic_cpp"
+          "$RUNNER_TEMP/basic_cpp"
       - name: Build for WebAssembly and bare metal
         run: |
           cargo build --locked --release --target wasm32-unknown-unknown -p gekkzero-wasm -p gekkzero-graph
