@@ -15,10 +15,12 @@
 use gekkzero_graph::{
     EDGE_RECORD_V2_LEN, EdgeRecordV2, EdgeStructure, GGTILE_HEADER_LEN, GGTILE_VERSION,
     NODE_RECORD_LEN, NodeType, ROOT_DIR_ENTRY_LEN, RootDirEntry, TILE_HEADER_LEN, TileHeaderV2,
-    TileNode, TileView, digest_algo, edge_flags, lat_lon_to_s2_hilbert,
+    TileNode, TileView, digest_algo, edge_flags, fnv1a_256, lat_lon_to_s2_hilbert,
 };
 
 const MAX_I16_COORD_M: f64 = 1638.35;
+/// Larger gaps between a polyline and its nodes are not rounding, and a match would jump across them.
+const MAX_ENDPOINT_GAP_M: f64 = 1.0;
 
 #[derive(Clone, Debug)]
 pub struct SourceNode {
@@ -50,6 +52,11 @@ pub struct QaReport {
     pub unclosed_portal_warnings: Vec<String>,
 }
 
+/// Compile one tile and an archive that holds it. Returns `(archive, tile, qa)`.
+///
+/// The tile is stored under the L13 cell of the origin and holds every road given, including roads
+/// that run into neighbouring cells. Look it up with the origin: a lookup with a position in a
+/// neighbouring cell finds nothing.
 pub fn compile_single_tile(
     origin_lat_deg: f64,
     origin_lon_deg: f64,
@@ -71,6 +78,12 @@ pub fn compile_single_tile(
     if edges.len() > u16::MAX as usize {
         return Err("Tile exceeds u16 edge limit — adaptive L15 split required".into());
     }
+    // The header stores whole decimetres, and vertices must be relative to what a reader adds back.
+    let base_z_dm = (base_z_m * 10.0).round();
+    if base_z_dm.abs() > f64::from(i32::MAX) {
+        return Err("Tile base height is out of range".into());
+    }
+    let base_z_m = base_z_dm * 0.1;
     let cell_id = lat_lon_to_s2_hilbert(origin_lat_deg, origin_lon_deg, 13)
         .ok_or_else(|| "Failed to compute S2 Hilbert cell_id".to_string())?;
 
@@ -83,6 +96,14 @@ pub fn compile_single_tile(
     for (ni, n) in nodes.iter().enumerate() {
         if !n.x_m.is_finite() || !n.y_m.is_finite() || !n.z_m.is_finite() {
             return Err(format!("Node {ni} has non-finite coordinates"));
+        }
+        if n.x_m.abs() > MAX_I16_COORD_M
+            || n.y_m.abs() > MAX_I16_COORD_M
+            || (n.z_m - base_z_m).abs() > MAX_I16_COORD_M
+        {
+            return Err(format!(
+                "Node {ni} is more than {MAX_I16_COORD_M} m from the tile origin"
+            ));
         }
         if !(-12..=12).contains(&n.layer) {
             return Err(format!("Node {ni} layer {} out of -12..=12", n.layer));
@@ -101,6 +122,12 @@ pub fn compile_single_tile(
         }
         if !e.width_m.is_finite() || e.width_m <= 0.0 || !e.banking_deg.is_finite() {
             return Err(format!("Edge {ei} has invalid width or banking"));
+        }
+        // Edges are directed, so each one already says which way it may be driven.
+        if e.transit_flags & edge_flags::ONEWAY_REV != 0 {
+            return Err(format!(
+                "Edge {ei} runs against its own one-way flag: swap u and v and set ONEWAY_FWD"
+            ));
         }
         adj_lists[e.u as usize].push(ei as u16);
         if e.portal_id != 0 {
@@ -141,6 +168,16 @@ pub fn compile_single_tile(
     for (ei, e) in edges.iter().enumerate() {
         if e.pts.len() < 2 {
             return Err(format!("Edge {ei} has fewer than 2 vertices"));
+        }
+        for (p, ni) in [(e.pts[0], e.u), (e.pts[e.pts.len() - 1], e.v)] {
+            let n = &nodes[ni as usize];
+            let (dx, dy, dz) = (p[0] - n.x_m, p[1] - n.y_m, p[2] - n.z_m);
+            let gap = libm::sqrt(dx * dx + dy * dy + dz * dz);
+            if gap > MAX_ENDPOINT_GAP_M {
+                return Err(format!(
+                    "Edge {ei} polyline ends {gap:.1} m away from node {ni}"
+                ));
+            }
         }
         let geom_off = TileView::pack_geom_ref(vtx_cursor, e.pts.len() as u32)
             .ok_or_else(|| format!("Edge {ei} vertex range overflow"))?;
@@ -194,6 +231,9 @@ pub fn compile_single_tile(
         if max_grade_pct > 15.0 {
             qa.steep_grade_warnings
                 .push(format!("Edge {ei} max grade {max_grade_pct:.1}% > 15%"));
+        }
+        if total_len < 0.05 {
+            return Err(format!("Edge {ei} has no length"));
         }
         if total_len > 6_553.5 {
             return Err(format!(
@@ -273,7 +313,7 @@ pub fn compile_single_tile(
     let mut th = [0u8; TILE_HEADER_LEN];
     th[0..4].copy_from_slice(&((origin_lat_deg * 1e7).round() as i32).to_le_bytes());
     th[4..8].copy_from_slice(&((origin_lon_deg * 1e7).round() as i32).to_le_bytes());
-    th[8..12].copy_from_slice(&((base_z_m * 10.0).round() as i32).to_le_bytes());
+    th[8..12].copy_from_slice(&(base_z_dm as i32).to_le_bytes());
     th[12..14].copy_from_slice(&(nodes.len() as u16).to_le_bytes());
     th[14..16].copy_from_slice(&(edge_recs.len() as u16).to_le_bytes());
     th[16..20].copy_from_slice(&(adj_flat.len() as u32).to_le_bytes());
@@ -320,10 +360,7 @@ pub fn compile_single_tile(
     entry.encode(&mut dir_bytes);
 
     // Explicitly labeled non-crypto dev digest over directory + tile payload.
-    let mut digest_input = Vec::with_capacity(dir_bytes.len() + tile.len());
-    digest_input.extend_from_slice(&dir_bytes);
-    digest_input.extend_from_slice(&tile);
-    let content_digest = fnv1a_256(&digest_input);
+    let content_digest = fnv1a_256(&[&dir_bytes, &tile]);
 
     let hdr = TileHeaderV2 {
         version: GGTILE_VERSION,
@@ -356,6 +393,7 @@ pub fn compile_single_tile(
 }
 
 /// Deterministic **Dubai Demo Corridor** with closed tunnel portal, fork, and stacked deck.
+/// One tile with its origin at 25.20, 55.27; its roads run up to 500 m east into the next cell.
 pub fn build_dubai_demo_corridor() -> (Vec<u8>, Vec<u8>, QaReport) {
     let nodes = vec![
         SourceNode {
@@ -464,20 +502,6 @@ pub fn build_dubai_demo_corridor() -> (Vec<u8>, Vec<u8>, QaReport) {
         },
     ];
     compile_single_tile(25.20, 55.27, -20.0, &nodes, &edges).expect("demo corridor valid")
-}
-
-fn fnv1a_256(data: &[u8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for lane in 0..4u64 {
-        let mut h = 0xcbf2_9ce4_8422_2325u64 ^ lane.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-        for &b in data {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-        let li = lane as usize;
-        out[li * 8..(li + 1) * 8].copy_from_slice(&h.to_le_bytes());
-    }
-    out
 }
 
 #[inline]

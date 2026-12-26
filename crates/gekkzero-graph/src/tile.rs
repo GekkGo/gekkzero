@@ -147,6 +147,58 @@ impl<'a> TileView<'a> {
         })
     }
 
+    /// Check that every record decodes, that adjacency lists name edges leaving their node, that
+    /// `len_dm` agrees with the polyline, and that edges do not use more vertices than the tile has,
+    /// which bounds the cost of a search. `parse` checks only the section sizes. This reads the
+    /// whole tile, so run it once after a download.
+    pub fn validate(&self) -> bool {
+        let mut vertices = 0u64;
+        for id in 0..self.edge_count {
+            let Some(e) = self.edge(id) else {
+                return false;
+            };
+            let Some(len_m) = self.polyline_len_m(&e) else {
+                return false;
+            };
+            let count = Self::unpack_geom_ref(e.geom_off).1;
+            vertices += u64::from(count);
+            // Rounding a vertex to 5 cm moves it by at most 3.5 cm.
+            let tolerance_m = 0.06 + 0.071 * f64::from(count - 1);
+            if e.u_node >= self.node_count
+                || e.v_node >= self.node_count
+                || (f64::from(e.len_dm) * 0.1 - len_m).abs() > tolerance_m
+            {
+                return false;
+            }
+        }
+        let leaves = |node: u16, k| {
+            self.outgoing_edge(node, k)
+                .and_then(|id| self.edge(id))
+                .is_some_and(|e| e.u_node == node)
+        };
+        vertices <= u64::from(self.vertex_count)
+            && (0..self.node_count).all(|id| {
+                self.node(id)
+                    .is_some_and(|n| (0..usize::from(n.adj_deg)).all(|k| leaves(id, k)))
+            })
+    }
+
+    fn polyline_len_m(&self, e: &EdgeRecordV2) -> Option<f64> {
+        let (first, count) = Self::unpack_geom_ref(e.geom_off);
+        if count < 2 {
+            return None;
+        }
+        let mut prev = self.vertex_m(first)?;
+        let mut len_m = 0.0;
+        for i in first + 1..first.checked_add(count)? {
+            let v = self.vertex_m(i)?;
+            let (dx, dy) = (v[0] - prev[0], v[1] - prev[1]);
+            len_m += libm::sqrt(dx * dx + dy * dy);
+            prev = v;
+        }
+        Some(len_m)
+    }
+
     pub fn node(&self, idx: u16) -> Option<TileNode> {
         if idx >= self.node_count {
             return None;

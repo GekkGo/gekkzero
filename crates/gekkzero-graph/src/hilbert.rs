@@ -40,9 +40,10 @@ fn xyz_to_face_uv(x: f64, y: f64, z: f64) -> (u8, f64, f64) {
     let ax = x.abs();
     let ay = y.abs();
     let az = z.abs();
-    let mut face = if ax >= ay && ax >= az {
+    // On an edge of the cube S2 picks the later axis.
+    let mut face = if ax > ay && ax > az {
         0u8
-    } else if ay >= az {
+    } else if ay > az {
         1u8
     } else {
         2u8
@@ -148,6 +149,19 @@ mod tests {
             lat_lon_to_s2_hilbert(-90.0, 0.0, 13),
             Some(0xb000_0004_0000_0000)
         ); // face 5 (S pole)
+        // On cube edges: |x| == |y|, |y| == |z|, |x| == |z|
+        assert_eq!(
+            lat_lon_to_s2_hilbert(-19.0, 45.0, 13),
+            Some(0x21e2_a0a4_0000_0000)
+        );
+        assert_eq!(
+            lat_lon_to_s2_hilbert(41.944_687_867_387_86, 116.017_837_987_768_54, 13),
+            Some(0x5e1d_5ff4_0000_0000)
+        );
+        assert_eq!(
+            lat_lon_to_s2_hilbert(41.944_687_867_387_86, 206.017_837_987_768_53, 13),
+            Some(0x55f7_e01c_0000_0000)
+        );
         // Rejects non-finite and level > 30
         assert_eq!(lat_lon_to_s2_hilbert(f64::NAN, 55.0, 13), None);
         assert_eq!(lat_lon_to_s2_hilbert(25.0, f64::INFINITY, 13), None);

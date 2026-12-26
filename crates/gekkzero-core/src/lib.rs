@@ -14,6 +14,7 @@
 #![deny(clippy::all)]
 
 pub mod eskf;
+mod geoid;
 pub mod integrity;
 pub mod math;
 pub mod rng;

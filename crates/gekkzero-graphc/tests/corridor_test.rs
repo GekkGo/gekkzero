@@ -188,7 +188,7 @@ mod tests {
         let tile = TileView::parse(&tile_bytes).unwrap();
         let mut matcher = GraphMatcher::new();
         // Seed on edge 0 (A->B) at s=15 m, then drive 30 m -> must hop onto B->C (2), NOT B->A (1),
-        // then carry onto C->A (3) completing the 3-node loop!
+        // then carry onto C->A (3), 5 m past C and heading for A.
         assert_eq!(
             matcher
                 .step(&tile, 15.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.5, 5.0, 2.0, false)
@@ -198,7 +198,7 @@ mod tests {
         );
         let m1 = matcher
             .step(
-                &tile, 10.0, 17.32, 0.0, 2.09, 30.0, 0.0, 1.0, 5.0, 2.0, false,
+                &tile, 7.5, 12.99, 0.0, -2.094, 30.0, 0.0, 1.0, 5.0, 2.0, false,
             )
             .unwrap();
         assert_eq!(

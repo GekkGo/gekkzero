@@ -1,6 +1,7 @@
 //! Deterministic `#![no_std]` linear algebra, SO(3) Lie ops, geodesy & baro physics.
 //! All transcendental calls route through `libm` for cross-platform bit reproducibility.
 
+use crate::geoid::{GLOBAL, UAE};
 use core::ops::{Add, Mul, Neg, Sub};
 
 pub const WGS84_A: f64 = 6_378_137.0;
@@ -368,6 +369,21 @@ impl Quat {
         Self::new(libm::cos(half), 0.0, 0.0, libm::sin(half))
     }
 
+    /// Unit quaternion of a rotation matrix with an angle below 180°.
+    pub fn from_mat3(r: Mat3) -> Self {
+        let m = r.0;
+        let axis_sin =
+            Vec3::new(m[2][1] - m[1][2], m[0][2] - m[2][0], m[1][0] - m[0][1]).scale(0.5);
+        let sin = axis_sin.norm();
+        let cos = 0.5 * (m[0][0] + m[1][1] + m[2][2] - 1.0);
+        let scale = if sin > 1e-12 {
+            libm::atan2(sin, cos) / sin
+        } else {
+            1.0
+        };
+        Self::exp(axis_sin.scale(scale))
+    }
+
     /// Extract ENU yaw (CCW+ from East, rad) for the vehicle forward axis `+X_V`.
     pub fn yaw_enu(self) -> f64 {
         let r = self.to_mat3().0;
@@ -394,8 +410,14 @@ impl Quat {
 pub fn yaw_enu_to_bearing_true_deg(yaw_enu_rad: f64) -> f64 {
     let deg = 90.0 - yaw_enu_rad * RAD_TO_DEG;
     let wrapped = libm::fmod(deg, 360.0);
-    if wrapped < 0.0 {
+    let wrapped = if wrapped < 0.0 {
         wrapped + 360.0
+    } else {
+        wrapped
+    };
+    // `PositionSolution` carries an `f32`, in which 359.999999 is 360.0.
+    if wrapped as f32 >= 360.0 {
+        0.0
     } else {
         wrapped
     }
@@ -407,17 +429,10 @@ pub fn bearing_true_deg_to_yaw_enu(bearing_deg: f64) -> f64 {
     wrap_pi((90.0 - bearing_deg) * DEG_TO_RAD)
 }
 
+/// Wrap an angle to `[-π, π]` (NaN for a non-finite angle).
 #[inline]
-pub fn wrap_pi(mut a: f64) -> f64 {
-    let pi = core::f64::consts::PI;
-    let two_pi = 2.0 * pi;
-    while a > pi {
-        a -= two_pi;
-    }
-    while a < -pi {
-        a += two_pi;
-    }
-    a
+pub fn wrap_pi(a: f64) -> f64 {
+    libm::remainder(a, 2.0 * core::f64::consts::PI)
 }
 
 #[inline]
@@ -478,19 +493,33 @@ pub fn baro_scale_height_m(temp_c: f64, relative_humidity_pct: f64, g_local: f64
     R_DRY_AIR * t_v / g_local
 }
 
-/// Local EGM2008 geoid undulation approximation `N` (m) such that `H_msl = h_ellipsoid - N`.
-///
-/// NOTE: `v0.1` anchors accurately for the UAE/Gulf region (`-27.2 m` around Dubai;
-/// UAE spans `-34 m` to `-24 m`). `v0.5` replaces this with a compact global 2.5′ grid.
+/// Height of the EGM2008 geoid above the ellipsoid, `N = h_ellipsoid - H_msl` (m), from a small table.
+/// Its error (1σ) is 0.3 m in the UAE and 2 m elsewhere, more near deep-sea trenches.
 pub fn approx_geoid_undulation_m(lat_deg: f64, lon_deg: f64) -> f64 {
-    if (22.0..=27.0).contains(&lat_deg) && (51.0..=57.0).contains(&lon_deg) {
-        // Bilinear anchor across UAE coastal gradient (Abu Dhabi ~ -29.5, Dubai ~ -27.2, Fujairah ~ -25.0)
-        let dlon = lon_deg - 55.27;
-        let dlat = lat_deg - 25.20;
-        -27.2 + 0.72 * dlon + 0.45 * dlat
-    } else {
-        0.0
+    if !(lat_deg.is_finite() && lon_deg.is_finite()) {
+        return 0.0;
     }
+    let lat = lat_deg.clamp(-90.0, 90.0);
+    let lon = wrap_pi(lon_deg * DEG_TO_RAD) * RAD_TO_DEG;
+    let global = bilinear(&GLOBAL, (lat + 90.0) / 5.0, (lon + 180.0) / 5.0);
+    // Distance to the edge of the finer table: its outermost half degree leads over to the other one.
+    let inside = (lat - 22.0).min(27.0 - lat).min(lon - 51.0).min(57.0 - lon);
+    if inside <= 0.0 {
+        return global;
+    }
+    let local = bilinear(&UAE, 2.0 * (lat - 22.0), 2.0 * (lon - 51.0));
+    global + (local - global) * (2.0 * inside).min(1.0)
+}
+
+/// Interpolate a table at fractional indices. Its columns go round the globe.
+fn bilinear<const R: usize, const C: usize>(table: &[[i8; C]; R], row: f64, col: f64) -> f64 {
+    let (r, c) = ((row as usize).min(R - 2), col as usize % C);
+    let (u, v) = (row - r as f64, col - libm::floor(col));
+    let along = |r: usize| {
+        let (west, east) = (f64::from(table[r][c]), f64::from(table[r][(c + 1) % C]));
+        west + (east - west) * v
+    };
+    along(r) + (along(r + 1) - along(r)) * u
 }
 
 /// Local ENU origin anchor for meter-accurate tangent-plane navigation without float64 loss.
@@ -535,6 +564,28 @@ impl EnuOrigin {
         )
     }
 
+    /// Rows are the east, north and up axes in ECEF.
+    fn axes(&self) -> Mat3 {
+        Mat3([
+            [-self.sin_lon, self.cos_lon, 0.0],
+            [
+                -self.sin_lat * self.cos_lon,
+                -self.sin_lat * self.sin_lon,
+                self.cos_lat,
+            ],
+            [
+                self.cos_lat * self.cos_lon,
+                self.cos_lat * self.sin_lon,
+                self.sin_lat,
+            ],
+        ])
+    }
+
+    /// Rotation that takes a vector from this frame into the axes of `other`.
+    pub fn rotation_to(&self, other: &Self) -> Mat3 {
+        other.axes().mul_mat(self.axes().transpose())
+    }
+
     pub fn enu_to_lla(&self, enu: Vec3) -> (f64, f64, f64) {
         let dx = -self.sin_lon * enu.x - self.sin_lat * self.cos_lon * enu.y
             + self.cos_lat * self.cos_lon * enu.z;
@@ -566,7 +617,8 @@ pub fn ecef_to_lla(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
     for _ in 0..5 {
         let s = libm::sin(lat);
         let n = WGS84_A / libm::sqrt(1.0 - WGS84_E2 * s * s);
-        alt = p / libm::cos(lat).max(1e-12) - n;
+        // Unlike `p / cos(lat) - n`, this is regular at the poles.
+        alt = p * libm::cos(lat) + z * s - WGS84_A * libm::sqrt(1.0 - WGS84_E2 * s * s);
         lat = libm::atan2(z, p * (1.0 - WGS84_E2 * n / (n + alt)));
     }
     (lat * RAD_TO_DEG, lon * RAD_TO_DEG, alt)
@@ -583,7 +635,8 @@ pub fn invert_spd_small<const M: usize>(a: &[[f64; M]; M]) -> Option<[[f64; M]; 
                 sum -= l[i][k] * l[j][k];
             }
             if i == j {
-                if sum <= 1e-18 {
+                // Written so that a NaN pivot is rejected too.
+                if !(sum > 1e-18 && sum.is_finite()) {
                     return None;
                 }
                 l[i][j] = libm::sqrt(sum);
@@ -611,4 +664,90 @@ pub fn invert_spd_small<const M: usize>(a: &[[f64; M]; M]) -> Option<[[f64; M]; 
         }
     }
     Some(inv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_geoid_is_known_everywhere() {
+        // EGM2008, from the 5' grid of GeographicLib.
+        for (name, lat, lon, n, tolerance) in [
+            ("Dubai", 25.2, 55.27, -34.1, 1.0),
+            ("Abu Dhabi", 24.45, 54.38, -33.2, 1.0),
+            ("Al Ain", 24.2, 55.75, -32.0, 1.0),
+            ("Fujairah", 25.13, 56.33, -24.2, 2.0),
+            ("London", 51.5, -0.12, 46.1, 2.0),
+            ("New York", 40.7, -74.0, -32.7, 2.0),
+            ("Sydney", -33.9, 151.2, 22.2, 2.0),
+            ("Bengaluru", 12.97, 77.6, -86.2, 4.0),
+        ] {
+            let table = approx_geoid_undulation_m(lat, lon);
+            assert!(
+                (table - n).abs() < tolerance,
+                "{name}: {table} m, not {n} m"
+            );
+        }
+        // No jump at the edge of the finer table or where the longitude starts again, no crash.
+        for (a, b) in [
+            ((24.5, 56.999), (24.5, 57.001)),
+            ((21.999, 53.0), (22.001, 53.0)),
+            ((-20.0, 179.999), (-20.0, -179.999)),
+            ((90.0, 0.0), (90.0, 170.0)),
+            ((12.0, 361.0), (12.0, 1.0)),
+        ] {
+            let step = approx_geoid_undulation_m(a.0, a.1) - approx_geoid_undulation_m(b.0, b.1);
+            assert!(step.abs() < 0.1, "{a:?} to {b:?}: {step} m");
+        }
+        assert_eq!(approx_geoid_undulation_m(f64::NAN, 55.0), 0.0);
+    }
+
+    #[test]
+    fn geodetic_height_is_exact_up_to_the_poles() {
+        for lat in [-90.0, -89.999_999, -45.0, 0.0, 25.2, 89.999, 90.0] {
+            let [x, y, z] = lla_to_ecef(lat, 55.27, 1_234.5);
+            let (lat2, _, alt) = ecef_to_lla(x, y, z);
+            assert!((lat2 - lat).abs() < 1e-9, "{lat}: {lat2}");
+            assert!((alt - 1_234.5).abs() < 1e-3, "{lat}: {alt}");
+        }
+    }
+
+    #[test]
+    fn enu_frames_convert_into_each_other() {
+        let a = EnuOrigin::new(25.2, 55.27, -17.2);
+        let b = EnuOrigin::new(60.0, 56.0, 300.0);
+        let rot = a.rotation_to(&b);
+        // A short vector at `b`, seen from both frames.
+        let (lat, lon, alt) = b.enu_to_lla(Vec3::new(3.0, -4.0, 5.0));
+        let seen_from_a = a.lla_to_enu(lat, lon, alt) - a.lla_to_enu(60.0, 56.0, 300.0);
+        let d = rot.mul_vec(seen_from_a) - Vec3::new(3.0, -4.0, 5.0);
+        assert!(d.norm() < 1e-6, "{d:?}");
+        let q = Quat::from_mat3(rot).to_mat3();
+        for r in 0..3 {
+            for c in 0..3 {
+                assert!((q.0[r][c] - rot.0[r][c]).abs() < 1e-12);
+            }
+        }
+        assert_eq!(Quat::from_mat3(Mat3::IDENTITY), Quat::IDENTITY);
+    }
+
+    #[test]
+    fn bearing_stays_below_360_in_single_precision() {
+        let north = core::f64::consts::FRAC_PI_2;
+        for yaw in [north, north + 1e-9, north + 1e-7, north - 1e-9, -north, 7.0] {
+            let bearing = yaw_enu_to_bearing_true_deg(yaw) as f32;
+            assert!((0.0..360.0).contains(&bearing), "{yaw}: {bearing}");
+        }
+        assert!((yaw_enu_to_bearing_true_deg(0.0) - 90.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn wrap_pi_terminates_for_any_angle() {
+        let pi = core::f64::consts::PI;
+        assert!((wrap_pi(1.5 * pi) + 0.5 * pi).abs() < 1e-12);
+        assert!((wrap_pi(-7.0 * pi / 3.0) + pi / 3.0).abs() < 1e-12);
+        assert!(wrap_pi(1e300).abs() <= pi);
+        assert!(wrap_pi(f64::INFINITY).is_nan());
+    }
 }

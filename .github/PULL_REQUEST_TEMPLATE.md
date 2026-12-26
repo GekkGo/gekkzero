@@ -15,9 +15,10 @@ Describe what changed and why.
 - [ ] `cargo fmt --all -- --check` passes.
 - [ ] `cargo clippy --workspace --exclude gekkzero-wasm --all-targets -- -D warnings` and `wasm32` clippy pass.
 - [ ] `cargo test --workspace --exclude gekkzero-wasm` passes (debug + release).
+- [ ] `cargo deny check` passes (only if dependencies changed).
 - [ ] `cargo run --release -p gekkzero-cli -- bench --verify-determinism` passes (paste scorecard delta below if behavior changed).
 - [ ] Licensing hygiene verified: code is `Apache-2.0 OR MIT` only; no ODbL data embedded in code crates.
 
 ## Benchmark / Verification Notes
 
-Paste any relevant scorecard output, `.mcap` trace summary, or C11/WASM verification results.
+Paste any relevant scorecard output, `gekkzero replay` output, or C11/WASM verification results.

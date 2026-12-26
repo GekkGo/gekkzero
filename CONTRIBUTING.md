@@ -16,34 +16,51 @@ Before sending a pull request, please keep these invariants intact:
 ## Local Setup
 
 ```bash
-rustup target add wasm32-unknown-unknown
+rustup target add wasm32-unknown-unknown thumbv7em-none-eabihf
 rustup component add clippy rustfmt
+cargo install --locked cargo-deny   # only needed when you change dependencies
 ```
+
+The minimum supported Rust version is 1.85 (`rust-version` in `Cargo.toml`).
 
 ## Required Checks Before Opening a PR
 
-Run the exact CI checks locally:
+CI runs these, plus a check with the minimum Rust version (the full list is in [ci.yml](.github/workflows/ci.yml)):
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --exclude gekkzero-wasm --all-targets -- -D warnings
-cargo clippy --release --target wasm32-unknown-unknown -p gekkzero-wasm -- -D warnings
-cargo clippy --release --target wasm32-unknown-unknown -p gekkzero-graph -- -D warnings
+cargo clippy --release --target wasm32-unknown-unknown -p gekkzero-wasm -p gekkzero-graph -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --exclude gekkzero-wasm --no-deps
 cargo test --workspace --exclude gekkzero-wasm
 cargo test --workspace --exclude gekkzero-wasm --release
+cargo test -p gekkzero-wasm
 cargo run --release -p gekkzero-cli -- bench --verify-determinism
-./demo/build.sh
+cargo build --release --target thumbv7em-none-eabihf -p gekkzero-core -p gekkzero-graph -p gekkzero-anti-spoof -p gekkzero-fusion
+cargo deny check
 ```
 
-If you touch `crates/gekkzero-ffi/`, also verify the C11 header and static library link cleanly:
+If you touch `crates/gekkzero-ffi/`, also run the commands of the CI step "C header and static library": they compile, link and run the C sample against `gekkzero.h`, as C11 and as C++11. If you touch `crates/gekkzero-wasm/` or the engine, `./demo/build.sh` rebuilds the browser demo.
+
+## Recording a Trace
+
+A trace of the sensor events is the most useful thing to attach to a bug report, because anyone can replay it. From Rust, collect the `SensorEvent`s you push into the engine and call `gekkzero_replay::write_events_mcap`. From any other language, log one JSON object per line as in [events.jsonl](crates/gekkzero-replay/tests/data/events.jsonl) and convert the file:
 
 ```bash
-cargo build --release -p gekkzero-ffi
+cargo run --release -p gekkzero-cli -- record-mcap --events drive.jsonl --out drive.mcap
+cargo run --release -p gekkzero-cli -- inspect-mcap drive.mcap   # events and rate per sensor
+cargo run --release -p gekkzero-cli -- replay drive.mcap         # when and why the trust state changed
 ```
+
+- Log events in the order in which they arrive, with the `mono_ns` you pass to the engine. All sensors must use the same clock, one that keeps running while the phone sleeps (`elapsedRealtimeNanos`, `mach_continuous_time` converted from ticks to nanoseconds), and must be written as whole numbers.
+- Acceleration is in m/s² and includes gravity: a phone lying face up reads `z = +9.8`, as on Android. iOS reports g with the opposite sign.
+- Pressure is in Pa. Android reports hPa, iOS kPa.
+- Write `null` for a number you do not have, such as the vertical accuracy of a fix without one.
+- A trace contains exact positions and times. Start and stop recording away from home and work.
 
 ## Good First Contributions
 
-- **Field traces (`.mcap`):** Dual-phone (iOS + Android) recordings through tunnels, glass canyons, spiral garages, or interchanges (no PII, no proprietary vendor data).
+- **Field traces (`.mcap`, see [Recording a Trace](#recording-a-trace)):** Dual-phone (iOS + Android) recordings through tunnels, glass canyons, spiral garages, or interchanges (no PII, no proprietary vendor data).
 - **Public dataset loaders:** Fetch scripts (never redistributing dataset bytes) for **GSDC**, **UrbanNav**, **EuRoC MAV**, **IO-VNBD**, and **OxIOD**.
 - **Tile compiler (`gekkzero-graphc`):** OSM/Overture PBF ingestion, adaptive S2 L13–L15 splitting, and real `blake3` archive digests (`digest_algo = 1`).
 - **Bindings & adapters:** `uniffi` XCFramework (Swift 6 `@Sendable`), Android AAR (`GnssMeasurementsEvent` + `getGnssAutomaticGainControls()`), Python wheels, ROS 2 (`rclrs`), and MAVLink (`#232`/`#331`).

@@ -66,6 +66,9 @@ pub fn ar1_whiten(curr: f64, prev: f64, rho: f64) -> f64 {
 }
 
 /// Normalized Innovation Squared `γ = νᵀ S⁻¹ ν` for dimension `M`.
+///
+/// `None` if `S` is not positive definite or any input is non-finite, so that a caller can never
+/// mistake a poisoned innovation for a perfect one.
 pub fn nis<const M: usize>(nu: &[f64; M], s: &[[f64; M]; M]) -> Option<f64> {
     let s_inv = invert_spd_small(s)?;
     let mut total = 0.0;
@@ -76,7 +79,7 @@ pub fn nis<const M: usize>(nu: &[f64; M], s: &[[f64; M]; M]) -> Option<f64> {
         }
         total += nu[i] * row;
     }
-    Some(total.max(0.0))
+    total.is_finite().then_some(total.max(0.0))
 }
 
 /// **Corrected nested BLUE Solution Separation** (fixes C2 — `P_Δ = P_B - P_A`, NEVER `P_A + P_B`!).
@@ -186,4 +189,19 @@ pub fn clipped_log_odds_add(acc: f64, vote: f64, weight: f64, clip_abs: f64) -> 
 #[inline]
 pub fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + libm::exp(-clamp(x, -30.0, 30.0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nis_never_reports_a_perfect_score_for_non_finite_input() {
+        let s = [[2.0, 0.0], [0.0, 2.0]];
+        assert!((nis(&[2.0, 0.0], &s).unwrap() - 2.0).abs() < 1e-12);
+        for bad in [f64::NAN, f64::INFINITY] {
+            assert_eq!(nis(&[bad, 0.0], &s), None);
+            assert_eq!(nis(&[0.0, 0.0], &[[bad, 0.0], [0.0, 2.0]]), None);
+        }
+    }
 }

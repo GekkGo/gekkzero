@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories = ["command-line-utilities", "science::robotics"]
 
 [[bin]]
 name = "gekkzero-graphc"
@@ -14,7 +18,4 @@ path = "src/main.rs"
 
 [dependencies]
 libm.workspace = true
-gekkzero-graph = { path = "../gekkzero-graph" }
-
-[dev-dependencies]
-libm.workspace = true
+gekkzero-graph.workspace = true

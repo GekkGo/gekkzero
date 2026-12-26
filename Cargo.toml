@@ -14,15 +14,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85.0"
 license = "Apache-2.0 OR MIT"
 authors = ["GekkGo Contributors"]
-description = "Zero-GPS, spoof-resistant, zero-alloc 6-DoF positioning engine in Rust"
 repository = "https://github.com/GekkGo/gekkzero"
 homepage = "https://zero.gekkgo.com"
-documentation = "https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md"
 readme = "README.md"
 keywords = ["gnss", "anti-spoofing", "sensor-fusion", "kalman-filter", "no-std"]
 categories = ["embedded", "no-std", "science::robotics", "wasm"]
@@ -32,11 +30,12 @@ libm = "0.2.16"
 rtrb = "0.4.1"
 mcap = "0.26.0"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
-gekkzero-core = { path = "crates/gekkzero-core" }
-gekkzero-anti-spoof = { path = "crates/gekkzero-anti-spoof" }
-gekkzero-fusion = { path = "crates/gekkzero-fusion" }
-gekkzero-replay = { path = "crates/gekkzero-replay" }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+gekkzero-core = { path = "crates/gekkzero-core", version = "0.2.0" }
+gekkzero-anti-spoof = { path = "crates/gekkzero-anti-spoof", version = "0.2.0" }
+gekkzero-graph = { path = "crates/gekkzero-graph", version = "0.2.0" }
+gekkzero-fusion = { path = "crates/gekkzero-fusion", version = "0.2.0" }
+gekkzero-replay = { path = "crates/gekkzero-replay", version = "0.2.0" }
 
 [profile.release]
 lto = "fat"
@@ -44,3 +43,8 @@ codegen-units = 1
 panic = "abort"
 opt-level = 3
 strip = "symbols"
+
+# The scenario tests run minutes of simulated driving. This cuts them from 40 s to 4 s, and
+# overflow checks stay on.
+[profile.test]
+opt-level = 1

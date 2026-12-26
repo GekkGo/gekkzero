@@ -16,7 +16,9 @@ pub struct ScenarioScore {
     pub ate_2d_rmse_m: f64,
     pub ate_2d_max_m: f64,
     pub tunnel_exit_err_m: Option<f64>,
+    /// From the start of the attack to the first alarm, `None` if there was none before it ended.
     pub spoof_ttd_s: Option<f64>,
+    /// Samples in `ConfirmedSpoof` while nobody was spoofing (up to the attack, if there is one).
     pub false_confirmed_spoofs: usize,
     pub saw_jammed_denied: bool,
     pub saw_multipath_degraded: bool,
@@ -25,6 +27,11 @@ pub struct ScenarioScore {
     pub final_lat: f64,
     pub final_lon: f64,
     pub digest_hex: String,
+    /// Samples for which the engine claimed `hpl_is_overbound`, and how many of those had a larger
+    /// true horizontal or vertical error than the protection level.
+    pub overbound_samples: usize,
+    pub hpl_violations: usize,
+    pub vpl_violations: usize,
 }
 
 pub fn evaluate_scenario(
@@ -33,6 +40,7 @@ pub fn evaluate_scenario(
 ) -> (ScenarioScore, Vec<PositionSolution>) {
     let cfg = EngineConfig {
         capability_tier: tier,
+        mount: sc.kind.configured_mount(),
         ..EngineConfig::default()
     };
     let mut engine = GekkZeroEngine::new(cfg);
@@ -49,6 +57,9 @@ pub fn evaluate_scenario(
     let mut saw_mp = false;
     let mut first_spoof_detect_ns: Option<u64> = None;
     let mut tunnel_exit_err: Option<f64> = None;
+    let mut overbound_samples = 0usize;
+    let mut hpl_violations = 0usize;
+    let mut vpl_violations = 0usize;
     let mut fnv: u64 = 0xcbf2_9ce4_8422_2325;
 
     for &ev in &sc.events {
@@ -80,21 +91,28 @@ pub fn evaluate_scenario(
                 count += 1;
 
                 let t_s = (sol.mono_ns - 1_000_000_000) as f64 * 1e-9;
-                if sc.kind.is_spoof_scenario() {
-                    if let Some(fs) = sc.fault_start_s {
-                        if t_s >= fs
-                            && first_spoof_detect_ns.is_none()
-                            && matches!(
-                                sol.integrity,
-                                IntegrityState::SuspectSpoof | IntegrityState::ConfirmedSpoof
-                            )
-                        {
-                            first_spoof_detect_ns = Some(sol.mono_ns);
-                        }
-                    }
+                let attack = match (sc.fault_start_s, sc.fault_end_s) {
+                    (Some(start), Some(end)) if sc.kind.is_spoof_scenario() => Some((start, end)),
+                    _ => None,
+                };
+                if first_spoof_detect_ns.is_none()
+                    && attack.is_some_and(|(start, end)| (start..=end).contains(&t_s))
+                    && matches!(
+                        sol.integrity,
+                        IntegrityState::SuspectSpoof | IntegrityState::ConfirmedSpoof
+                    )
+                {
+                    first_spoof_detect_ns = Some(sol.mono_ns);
                 }
-                if sc.kind.is_clean_for_fpr() && sol.integrity == IntegrityState::ConfirmedSpoof {
+                if attack.is_none_or(|(start, _)| t_s < start)
+                    && sol.integrity == IntegrityState::ConfirmedSpoof
+                {
                     false_spoofs += 1;
+                }
+                if sol.hpl_is_overbound {
+                    overbound_samples += 1;
+                    hpl_violations += usize::from(err_2d > sol.hpl_m.into());
+                    vpl_violations += usize::from((est.z - gt.enu_m[2]).abs() > sol.vpl_m.into());
                 }
                 if sol.integrity == IntegrityState::JammedDenied {
                     saw_jam = true;
@@ -156,6 +174,9 @@ pub fn evaluate_scenario(
         final_lat: last.lat_deg,
         final_lon: last.lon_deg,
         digest_hex: format!("{fnv:016x}"),
+        overbound_samples,
+        hpl_violations,
+        vpl_violations,
     };
     (score, solutions)
 }

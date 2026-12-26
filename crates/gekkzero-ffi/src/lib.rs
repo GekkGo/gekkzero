@@ -16,12 +16,18 @@ use core::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use gekkzero_core::types::{
-    BaroSample, CapabilityTier, GnssFix, ImuSample, PositionSolution, RawGnssSummary, SensorEvent,
-    ThermalState,
+    BaroSample, CapabilityTier, CoarseAnchor, GnssFix, ImuSample, PositionSolution, RawGnssSummary,
+    SensorEvent, SpeedSample, ThermalState,
 };
 use gekkzero_fusion::{EngineConfig, GekkZeroEngine};
 
-pub const GEKKZERO_ABI_VERSION: u32 = 1;
+pub const GEKKZERO_ABI_VERSION: u32 = 2;
+
+pub const GEKKZERO_OK: i32 = 0;
+pub const GEKKZERO_ERR_INVALID_ARG: i32 = -1;
+pub const GEKKZERO_ERR_POISONED: i32 = -2;
+pub const GEKKZERO_ERR_PANIC: i32 = -3;
+pub const GEKKZERO_ERR_SAMPLE_REFUSED: i32 = -4;
 
 /// C-ABI safe `GnssFix` DTO using `u8` booleans (`0` or `1` strictly validated!).
 #[repr(C)]
@@ -185,20 +191,30 @@ where
     F: FnOnce(&mut GekkZeroEngine) -> i32,
 {
     if handle.is_null() {
-        return -1;
+        return GEKKZERO_ERR_INVALID_ARG;
     }
     // SAFETY: Caller guarantees exclusive validity of `handle`.
     let h = unsafe { &mut *handle };
     if h.faulted {
-        return -2; // Handle poisoned by a prior caught panic; caller must destroy & recreate.
+        return GEKKZERO_ERR_POISONED;
     }
     match catch_unwind(AssertUnwindSafe(|| f(&mut h.engine))) {
         Ok(rc) => rc,
         Err(_) => {
             h.faulted = true;
-            -3
+            GEKKZERO_ERR_PANIC
         }
     }
+}
+
+fn push(handle: *mut GekkZeroHandle, ev: SensorEvent) -> i32 {
+    with_handle(handle, |eng| {
+        if eng.push_event(ev) {
+            GEKKZERO_OK
+        } else {
+            GEKKZERO_ERR_SAMPLE_REFUSED
+        }
+    })
 }
 
 /// # Safety
@@ -209,13 +225,10 @@ pub unsafe extern "C" fn gekkzero_engine_push_imu(
     sample: *const ImuSample,
 ) -> i32 {
     if sample.is_null() {
-        return -1;
+        return GEKKZERO_ERR_INVALID_ARG;
     }
     let s = unsafe { core::ptr::read_unaligned(sample) };
-    with_handle(handle, |eng| {
-        eng.push_event(SensorEvent::Imu(s));
-        0
-    })
+    push(handle, SensorEvent::Imu(s))
 }
 
 /// # Safety
@@ -226,13 +239,10 @@ pub unsafe extern "C" fn gekkzero_engine_push_baro(
     sample: *const BaroSample,
 ) -> i32 {
     if sample.is_null() {
-        return -1;
+        return GEKKZERO_ERR_INVALID_ARG;
     }
     let s = unsafe { core::ptr::read_unaligned(sample) };
-    with_handle(handle, |eng| {
-        eng.push_event(SensorEvent::Baro(s));
-        0
-    })
+    push(handle, SensorEvent::Baro(s))
 }
 
 /// # Safety
@@ -243,11 +253,11 @@ pub unsafe extern "C" fn gekkzero_engine_push_gnss(
     fix: *const FfiGnssFix,
 ) -> i32 {
     if fix.is_null() {
-        return -1;
+        return GEKKZERO_ERR_INVALID_ARG;
     }
     let f = unsafe { core::ptr::read_unaligned(fix) };
     if f.has_velocity > 1 || f.is_mock_or_simulated > 1 || f.is_accessory_gnss > 1 {
-        return -1;
+        return GEKKZERO_ERR_INVALID_ARG;
     }
     let conv = GnssFix {
         mono_ns: f.mono_ns,
@@ -264,10 +274,7 @@ pub unsafe extern "C" fn gekkzero_engine_push_gnss(
         is_accessory_gnss: f.is_accessory_gnss != 0,
         ext_time_delta_s: f.ext_time_delta_s,
     };
-    with_handle(handle, |eng| {
-        eng.push_event(SensorEvent::Gnss(conv));
-        0
-    })
+    push(handle, SensorEvent::Gnss(conv))
 }
 
 /// # Safety
@@ -278,11 +285,11 @@ pub unsafe extern "C" fn gekkzero_engine_push_raw_gnss(
     summary: *const FfiRawGnssSummary,
 ) -> i32 {
     if summary.is_null() {
-        return -1;
+        return GEKKZERO_ERR_INVALID_ARG;
     }
     let r = unsafe { core::ptr::read_unaligned(summary) };
     if r.has_agc > 1 || r.band_id >= 4 || r.osnma_status > 2 {
-        return -1;
+        return GEKKZERO_ERR_INVALID_ARG;
     }
     let conv = RawGnssSummary {
         mono_ns: r.mono_ns,
@@ -305,9 +312,56 @@ pub unsafe extern "C" fn gekkzero_engine_push_raw_gnss(
         osnma_status: r.osnma_status,
         sv_count: r.sv_count,
     };
+    push(handle, SensorEvent::RawGnss(conv))
+}
+
+/// # Safety
+/// `handle` and `sample` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gekkzero_engine_push_speed(
+    handle: *mut GekkZeroHandle,
+    sample: *const SpeedSample,
+) -> i32 {
+    if sample.is_null() {
+        return GEKKZERO_ERR_INVALID_ARG;
+    }
+    let s = unsafe { core::ptr::read_unaligned(sample) };
+    push(handle, SensorEvent::Speed(s))
+}
+
+/// # Safety
+/// `handle` and `anchor` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gekkzero_engine_push_coarse_anchor(
+    handle: *mut GekkZeroHandle,
+    anchor: *const CoarseAnchor,
+) -> i32 {
+    if anchor.is_null() {
+        return GEKKZERO_ERR_INVALID_ARG;
+    }
+    let a = unsafe { core::ptr::read_unaligned(anchor) };
+    push(handle, SensorEvent::CoarseAnchor(a))
+}
+
+/// Samples refused by the push functions, and samples accepted but discarded before processing.
+///
+/// # Safety
+/// `handle`, `out_refused` and `out_dropped` must be valid non-null pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gekkzero_engine_get_lost_samples(
+    handle: *mut GekkZeroHandle,
+    out_refused: *mut u64,
+    out_dropped: *mut u64,
+) -> i32 {
+    if out_refused.is_null() || out_dropped.is_null() {
+        return GEKKZERO_ERR_INVALID_ARG;
+    }
     with_handle(handle, |eng| {
-        eng.push_event(SensorEvent::RawGnss(conv));
-        0
+        unsafe {
+            core::ptr::write_unaligned(out_refused, eng.rejected_count);
+            core::ptr::write_unaligned(out_dropped, eng.reorder.dropped_count);
+        }
+        GEKKZERO_OK
     })
 }
 
@@ -323,11 +377,11 @@ pub unsafe extern "C" fn gekkzero_engine_set_thermal(
         1 => ThermalState::Fair,
         2 => ThermalState::Serious,
         3 => ThermalState::Critical,
-        _ => return -1,
+        _ => return GEKKZERO_ERR_INVALID_ARG,
     };
     with_handle(handle, |eng| {
         eng.set_thermal_state(ts);
-        0
+        GEKKZERO_OK
     })
 }
 
@@ -339,11 +393,11 @@ pub unsafe extern "C" fn gekkzero_engine_set_transit_ambiguity(
     active: u8,
 ) -> i32 {
     if active > 1 {
-        return -1;
+        return GEKKZERO_ERR_INVALID_ARG;
     }
     with_handle(handle, |eng| {
         eng.set_transit_ambiguity(active != 0);
-        0
+        GEKKZERO_OK
     })
 }
 
@@ -356,12 +410,12 @@ pub unsafe extern "C" fn gekkzero_engine_step(
     out_sol: *mut FfiPositionSolution,
 ) -> i32 {
     if out_sol.is_null() {
-        return -1;
+        return GEKKZERO_ERR_INVALID_ARG;
     }
     with_handle(handle, |eng| {
         let sol = FfiPositionSolution::from(eng.step(now_mono_ns));
         unsafe { core::ptr::write_unaligned(out_sol, sol) };
-        0
+        GEKKZERO_OK
     })
 }
 
@@ -376,12 +430,12 @@ pub unsafe extern "C" fn gekkzero_engine_flush(
     out_sol: *mut FfiPositionSolution,
 ) -> i32 {
     if out_sol.is_null() {
-        return -1;
+        return GEKKZERO_ERR_INVALID_ARG;
     }
     with_handle(handle, |eng| {
         let sol = FfiPositionSolution::from(eng.flush(now_mono_ns));
         unsafe { core::ptr::write_unaligned(out_sol, sol) };
-        0
+        GEKKZERO_OK
     })
 }
 
@@ -431,5 +485,16 @@ mod tests {
             assert_eq!(sol.mono_ns, 1_100_000_000);
             gekkzero_engine_destroy(h);
         }
+    }
+
+    #[test]
+    fn a_panic_is_contained_and_poisons_the_handle() {
+        let h = gekkzero_engine_create(1);
+        assert_eq!(
+            with_handle(h, |_| panic!("expected in this test")),
+            GEKKZERO_ERR_PANIC
+        );
+        assert_eq!(with_handle(h, |_| GEKKZERO_OK), GEKKZERO_ERR_POISONED);
+        unsafe { gekkzero_engine_destroy(h) };
     }
 }

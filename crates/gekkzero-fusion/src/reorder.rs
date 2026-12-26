@@ -69,6 +69,20 @@ impl ReorderQueue {
         Some(first)
     }
 
+    /// Drop events stamped after `limit_ns` (a sensor running on a wrong clock).
+    ///
+    /// They would never become ready, and would pile up until drop-oldest evicts all valid data.
+    pub fn discard_after(&mut self, limit_ns: u64) {
+        while let Some(last) = self.len.checked_sub(1) {
+            if self.buf[last].is_some_and(|ev| ev.mono_ns() <= limit_ns) {
+                break;
+            }
+            self.buf[last] = None;
+            self.len = last;
+            self.dropped_count = self.dropped_count.saturating_add(1);
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.len
     }

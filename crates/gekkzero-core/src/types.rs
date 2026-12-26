@@ -345,4 +345,31 @@ impl SensorEvent {
             Self::CoarseAnchor(s) => s.mono_ns,
         }
     }
+
+    /// `false` if a value the filter integrates is non-finite or physically impossible.
+    ///
+    /// Only values without which the sample is useless count. Fields that may legitimately be
+    /// missing (die temperature, weather, RF statistics, accuracies, velocity) are handled where
+    /// they are used. A negative `h_acc_m` is how iOS marks an invalid latitude/longitude.
+    /// A pressure outside 300-1200 hPa usually means that the host sends hPa instead of Pa.
+    pub fn is_plausible(&self) -> bool {
+        // NaN and infinities fail every comparison.
+        let within = |v: f64, limit: f64| v.abs() <= limit;
+        match self {
+            Self::Imu(s) => {
+                s.accel_mps2.iter().all(|&a| within(a, 2_000.0))
+                    && s.gyro_rad_s.iter().all(|&w| within(w, 200.0))
+            }
+            Self::Gnss(g) => {
+                within(g.lat_deg, 90.0)
+                    && within(g.lon_deg, 360.0)
+                    && within(g.alt_ellipsoid_m, 100_000.0)
+                    && (g.h_acc_m >= 0.0 || g.h_acc_m.is_nan())
+            }
+            Self::Baro(b) => (30_000.0..=120_000.0).contains(&b.pressure_pa),
+            Self::Speed(s) => within(s.speed_mps, 1_000.0),
+            Self::CoarseAnchor(a) => within(a.lat_deg, 90.0) && within(a.lon_deg, 360.0),
+            Self::RawGnss(_) | Self::Mag(_) => true,
+        }
+    }
 }

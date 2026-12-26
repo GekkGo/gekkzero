@@ -37,10 +37,18 @@ body:
   - type: textarea
     id: repro
     attributes:
-      label: Reproduction steps / command / trace
-      placeholder: Commit SHA, target arch, exact command or .mcap trace details.
+      label: Reproduction steps
+      placeholder: Commit SHA, target arch, exact command or code.
     validations:
       required: true
+  - type: textarea
+    id: trace
+    attributes:
+      label: Trace
+      description: |
+        For a wrong position or trust state, please attach the sensor events as a zipped `.mcap` file. [How to record one](https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md#recording-a-trace). A trace contains exact positions and times: do not attach one that shows where you live, and ask for a private way to send it if you cannot avoid that.
+
+        Also paste the output of `cargo run --release -p gekkzero-cli -- replay drive.mcap`.
   - type: textarea
     id: expected
     attributes:

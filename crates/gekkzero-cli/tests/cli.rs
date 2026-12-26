@@ -1,0 +1,214 @@
+//! Exit codes and messages of the `gekkzero` command.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use gekkzero_core::types::SensorEvent;
+use gekkzero_replay::{ScenarioKind, generate_scenario, write_events_mcap};
+
+fn gekkzero(args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_gekkzero"));
+    command.args(args).current_dir(env!("CARGO_TARGET_TMPDIR"));
+    command
+}
+
+/// Exit code, standard output, standard error.
+fn run(args: &[&str]) -> (Option<i32>, String, String) {
+    let out = gekkzero(args).output().unwrap();
+    let text = |bytes| String::from_utf8(bytes).unwrap();
+    (out.status.code(), text(out.stdout), text(out.stderr))
+}
+
+#[test]
+fn help_and_version_succeed_on_stdout() {
+    for args in [&["--help"][..], &["-h"], &["replay", "--help"]] {
+        let (code, out, err) = run(args);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}");
+        assert!(out.starts_with("Usage: gekkzero"));
+    }
+    let (code, out, _) = run(&["--version"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(out, concat!("gekkzero ", env!("CARGO_PKG_VERSION"), "\n"));
+}
+
+#[test]
+fn wrong_usage_exits_with_2_and_says_what_is_wrong() {
+    for (args, message) in [
+        (&["frobnicate"][..], "unknown command 'frobnicate'"),
+        (&["bench", "--bogus"], "unexpected argument '--bogus'"),
+        (&["bench", "extra"], "unexpected argument 'extra'"),
+        (&["bench", "--seed", "x"], "--seed 'x' is not a whole"),
+        (&["bench", "--tier", "gold"], "unknown tier 'gold'"),
+        (&["record-mcap", "--out"], "--out needs a value"),
+        (&["record-mcap", "--out", "--seed"], "--out needs a value"),
+        (&["record-mcap", "--scenario", "x"], "known are\n  clean_"),
+        (
+            &["record-mcap", "--events", "x", "--seed", "1"],
+            "cannot be combined",
+        ),
+        (&["inspect-mcap"], "missing FILE"),
+        (&["replay", "a", "b"], "unexpected argument 'b'"),
+    ] {
+        let (code, out, err) = run(args);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}");
+        assert!(err.contains(message), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn unusable_files_exit_with_1() {
+    let not_a_trace = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not.mcap");
+    std::fs::write(not_a_trace, "this is not a trace").unwrap();
+    let empty = Path::new(env!("CARGO_TARGET_TMPDIR")).join("empty.jsonl");
+    std::fs::write(empty, "\n").unwrap();
+    for args in [
+        &["record-mcap", "--events", "empty.jsonl"][..],
+        &["inspect-mcap", "missing.mcap"],
+        &["inspect-mcap", "not.mcap"],
+        &["replay", "missing.mcap"],
+        &["record-mcap", "--events", "missing.jsonl"],
+        &["record-mcap", "--out", "no/such/directory/x.mcap"],
+    ] {
+        let (code, out, err) = run(args);
+        assert_eq!((code, out.as_str()), (Some(1), ""), "{args:?}");
+        assert!(err.starts_with("error: cannot "), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn the_log_is_never_overwritten_by_its_own_trace() {
+    let line = r#"{"Speed":{"mono_ns":1,"speed_mps":1,"std_mps":1}}"#;
+    // Named like a trace, so the default output has the same name.
+    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join("log.mcap");
+    std::fs::write(&log, line).unwrap();
+    for args in [
+        &["record-mcap", "--events", "log.mcap"][..],
+        &["record-mcap", "--events", "log.mcap", "--out", "./log.mcap"],
+    ] {
+        let (code, _, err) = run(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(err.contains("choose another --out"), "{err}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), line);
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_full_disk_is_named_as_the_reason() {
+    let (code, _, err) = run(&["record-mcap", "--out", "/dev/full"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("No space left"), "{err}");
+}
+
+#[test]
+fn a_closed_pipe_is_not_an_error() {
+    let mut child = gekkzero(&["bench"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), out.stderr.len()), (Some(0), 0));
+}
+
+#[test]
+fn replay_shows_when_and_why_the_trust_state_changed() {
+    let (code, _, err) = run(&["record-mcap", "--scenario", "broadband_jammer"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+
+    let (_, out, _) = run(&["inspect-mcap", "broadband_jammer.mcap"]);
+    assert!(out.starts_with("Read 8373 events"), "{out}");
+
+    let (code, out, _) = run(&["replay", "broadband_jammer.mcap"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("CapabilityTier::RawGnss"), "{out}");
+    let jammed = out.lines().find(|l| l.contains("JammedDenied")).unwrap();
+    assert!(jammed.trim_start().starts_with("20."), "{jammed}");
+    assert!(jammed.ends_with("RF_BROADBAND_JAMMING"), "{jammed}");
+}
+
+#[test]
+fn the_seed_reaches_the_scenario() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let trace = |seed: &str| {
+        let file = format!("seed_{seed}.mcap");
+        let (code, _, err) = run(&["record-mcap", "--seed", seed, "--out", &file]);
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        std::fs::read(dir.join(file)).unwrap()
+    };
+    assert_ne!(trace("42"), trace("43"));
+
+    let bench = |seed: &str| run(&["bench", "--seed", seed]).1;
+    let clean = |out: &str| {
+        let line = out.lines().find(|l| l.starts_with("clean_highway"));
+        line.unwrap().split_whitespace().nth(8).unwrap().to_string()
+    };
+    assert_ne!(clean(&bench("42")), clean(&bench("43")));
+}
+
+/// The table has to agree with the solutions it summarises.
+#[test]
+fn replay_and_inspect_tables_are_right() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tunnel_pvt.mcap");
+    let mut events = generate_scenario(ScenarioKind::TunnelBlackout60s, 42).events;
+    events.retain(|e| !matches!(e, SensorEvent::RawGnss(_)));
+    write_events_mcap(&file, &events, "tunnel").unwrap();
+
+    let columns = |l: &str| -> Vec<String> { l.split_whitespace().map(String::from).collect() };
+    let (_, out, _) = run(&["inspect-mcap", "tunnel_pvt.mcap"]);
+    let kinds: Vec<_> = out.lines().skip(2).map(columns).collect();
+    assert_eq!(kinds[0], ["Imu", "11001", "100.0", "0.00", "110.00"]);
+    // 49 intervals in 110 s.
+    assert_eq!(kinds[2], ["Gnss", "50", "0.4", "0.00", "110.00"]);
+
+    let (_, out, _) = run(&["replay", "tunnel_pvt.mcap"]);
+    // Without raw GNSS events the default is the tier of a phone that has none.
+    assert!(out.contains("110.0 s, CapabilityTier::PvtOnly"), "{out}");
+    let rows: Vec<_> = out.lines().skip(2).map(columns).collect();
+    assert!(rows.len() > 3, "{out}");
+    let number = |s: &String| s.parse::<f64>().unwrap();
+    let mut until = 0.0;
+    for row in &rows {
+        assert!((number(&row[0]) - until).abs() < 0.02, "{out}");
+        until = number(&row[0]) + number(&row[1]);
+    }
+    assert!((until - 110.0).abs() < 0.02, "{out}");
+}
+
+#[test]
+fn logged_events_become_a_trace() {
+    let example = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../gekkzero-replay/tests/data/events.jsonl"
+    );
+    let (code, _, err) = run(&["record-mcap", "--events", example, "--out", "own.mcap"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let (code, out, _) = run(&["inspect-mcap", "own.mcap"]);
+    assert_eq!(code, Some(0));
+    assert!(out.starts_with("Read 7 events"), "{out}");
+}
+
+#[test]
+fn replay_says_which_events_the_engine_did_not_use() {
+    let speed = |ns: u64| format!(r#"{{"Speed":{{"mono_ns":{ns},"speed_mps":1,"std_mps":1}}}}"#);
+    let imu = |ns: u64| {
+        format!(r#"{{"Imu":{{"mono_ns":{ns},"accel_mps2":[0,0,9.8],"gyro_rad_s":[0,0,0]}}}}"#)
+    };
+    let hpa = r#"{"Baro":{"mono_ns":1000,"pressure_pa":1010.5}}"#;
+    let lines = [
+        imu(1_000),
+        hpa.into(),
+        speed(1_000),
+        speed(1_766_650_000_000_000_000),
+        imu(10_001_000),
+    ];
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(dir.join("unused.jsonl"), lines.join("\n")).unwrap();
+    let (code, _, err) = run(&["record-mcap", "--events", "unused.jsonl"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let (code, out, _) = run(&["replay", "unused.mcap"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("\nRefused events: 1 ("), "{out}");
+    assert!(out.contains("\nDropped events: 1 ("), "{out}");
+}

@@ -16,12 +16,29 @@ body:
       placeholder: Phone model(s), OS version, raw GNSS/AGC availability, ambient temp, GT source (RTK/PPK/etc.).
     validations:
       required: true
+  - type: textarea
+    id: trace
+    attributes:
+      label: Trace
+      description: |
+        Attach the `.mcap` file as a `.zip`, or link to it. [How to record one](https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md#recording-a-trace):
+
+        `cargo run --release -p gekkzero-cli -- record-mcap --events drive.jsonl --out drive.mcap`
+      placeholder: Link or attachment. For a dataset loader, link to the dataset and its licence.
+    validations:
+      required: true
+  - type: textarea
+    id: replay
+    attributes:
+      label: What the engine makes of it
+      description: Output of `cargo run --release -p gekkzero-cli -- replay drive.mcap`
+      render: text
   - type: checkboxes
     id: hygiene
     attributes:
       label: Privacy & licensing check
       options:
-        - label: No personally identifiable information (PII) is included.
+        - label: The trace does not show where a person lives or works, and contains no other personal data.
           required: true
         - label: Data does not redistribute proprietary vendor map data or restricted datasets.
           required: true

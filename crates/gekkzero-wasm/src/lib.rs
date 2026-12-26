@@ -103,6 +103,8 @@ fn read_last<R>(f: impl FnOnce(&PositionSolution) -> R) -> R {
     unsafe { f(&*STATE.last_sol.get()) }
 }
 
+/// Start over with a new engine. An unknown tier falls back to `PvtOnly`, the one that never claims
+/// an overbound.
 #[unsafe(no_mangle)]
 pub extern "C" fn gekkzero_init(capability_tier: u8) {
     let tier = match capability_tier {
@@ -211,7 +213,7 @@ pub extern "C" fn gekkzero_push_gnss(
     with_engine(|e| {
         e.push_event(SensorEvent::Gnss(GnssFix {
             mono_ns,
-            utc_ns: mono_ns,
+            utc_ns: 0,
             lat_deg,
             lon_deg,
             alt_ellipsoid_m: alt_ell_m,
@@ -305,4 +307,32 @@ pub extern "C" fn gekkzero_last_vx() -> f32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn gekkzero_last_vy() -> f32 {
     read_last(|s| s.vel_enu_mps[1])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_tier_is_the_conservative_one_and_monotonic_time_is_not_utc() {
+        gekkzero_init(9);
+        gekkzero_push_gnss(
+            1_000_000_000,
+            25.2,
+            55.27,
+            -17.2,
+            3.0,
+            20.0,
+            0.0,
+            0.0,
+            1,
+            0,
+            f32::NAN,
+        );
+        let sol = unsafe { &*gekkzero_step(1_000_000_000) };
+        assert_eq!(sol.capability_tier, CapabilityTier::PvtOnly);
+        assert_eq!(sol.integrity, IntegrityState::Nominal);
+        assert!(!sol.hpl_is_overbound);
+        assert_eq!(sol.utc_ns, 0);
+    }
 }

@@ -1,0 +1,7 @@
+{"Imu":{"mono_ns":1000000000,"accel_mps2":[0.03,-0.02,9.79],"gyro_rad_s":[0.001,0.0,-0.001],"die_temp_c":41.5}}
+{"Baro":{"mono_ns":1000000000,"pressure_pa":101050.0,"ambient_temp_c":35.0,"relative_humidity_pct":60.0}}
+{"Mag":{"mono_ns":1000000000,"field_ut":[21.0,-4.5,-38.0]}}
+{"Speed":{"mono_ns":1000000000,"speed_mps":13.9,"std_mps":0.3}}
+{"CoarseAnchor":{"mono_ns":1000000000,"lat_deg":25.2,"lon_deg":55.27,"radius_m":800.0}}
+{"RawGnss":{"mono_ns":1000000000,"time_nanos":812345678901,"full_bias_nanos":-1450725882000000000,"bias_nanos":0.25,"bias_unc_nanos":15.0,"drift_ns_per_s":120.0,"hw_clock_discontinuity_count":1,"band_id":0,"has_agc":true,"agc_level_db":34.0,"median_cn0_resid_dbhz":0.0,"cn0_mad_dbhz":4.5,"cross_sv_fading_corr":"NaN","raim_t_stat":4.5,"raim_dof":6,"sol_sep_d2":1.2,"sol_sep_dof":2,"osnma_status":0,"sv_count":11}}
+{"Gnss":{"mono_ns":1000000000,"utc_ns":1766650000000000000,"lat_deg":25.2,"lon_deg":55.27,"alt_ellipsoid_m":-17.2,"h_acc_m":3.0,"v_acc_m":5.0,"vel_enu_mps":[13.5,3.3,0.0],"speed_acc_mps":0.4,"has_velocity":true,"is_mock_or_simulated":false,"is_accessory_gnss":false}}

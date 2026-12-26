@@ -1,103 +1,40 @@
 //! Canonical MCAP (`0.26.x`) trace recording and inspection (`gekkzero.v1.raw`).
 //!
-//! Fixed Systems Audit #7, #8, #24:
-//! - File-size cap (`MAX_MCAP_BYTES = 256 MiB`) prevents OOM DoS on untrusted inputs.
-//! - Filters strictly on topic `"/gekkzero/raw_events"`, schema `"gekkzero.v1.raw"`, encoding `"json"`.
-//! - Supports ALL `SensorEvent` variants (`Imu`, `Baro`, `Mag`, `Speed`, `CoarseAnchor`, `Gnss`, `RawGnss`).
-//! - Wraps `die_temp_c` as `Option<f32>` so `NaN` round-trips cleanly.
-//! - Validates `osnma_status <= 2` and `band_id < 4` on decode.
+//! - Every [`SensorEvent`] kind survives write and read bit for bit, including NaN and infinities.
+//! - Reads only topic `"/gekkzero/raw_events"`, schema `"gekkzero.v1.raw"`, encoding `"json"`.
+//! - Corrupted chunks are an error, never altered data.
+//! - Files above `MAX_MCAP_BYTES` (256 MiB) are refused.
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufWriter, Read};
+use std::io::{BufRead, BufReader, BufWriter, Read};
 use std::path::Path;
 use std::sync::Arc;
 
-use gekkzero_core::types::{
-    BaroSample, CoarseAnchor, GnssFix, ImuSample, MagSample, RawGnssSummary, SensorEvent,
-    SpeedSample,
-};
-use mcap::{Channel, Message, Schema, Writer};
-use serde::{Deserialize, Serialize};
+use gekkzero_core::types::SensorEvent;
+use mcap::sans_io::{LinearReaderOptions, MessageReadEvent, MessageReader};
+use mcap::{Channel, McapError, Message, Schema, Writer};
+
+use crate::wire;
 
 pub const MAX_MCAP_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_MCAP_RECORD_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_DECOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_JSONL_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_JSONL_LINE_BYTES: usize = 64 * 1024;
+pub const MAX_EVENTS: usize = 5_000_000;
 const TOPIC_RAW: &str = "/gekkzero/raw_events";
 const SCHEMA_NAME: &str = "gekkzero.v1.raw";
 
-#[derive(Serialize, Deserialize)]
-enum WireEvent {
-    Imu {
-        mono_ns: u64,
-        accel_mps2: [f64; 3],
-        gyro_rad_s: [f64; 3],
-        die_temp_c: Option<f32>,
-    },
-    Baro {
-        mono_ns: u64,
-        pressure_pa: f64,
-        ambient_temp_c: f32,
-        relative_humidity_pct: f32,
-    },
-    Mag {
-        mono_ns: u64,
-        field_ut: [f32; 3],
-    },
-    Speed {
-        mono_ns: u64,
-        speed_mps: f64,
-        std_mps: f64,
-    },
-    CoarseAnchor {
-        mono_ns: u64,
-        lat_deg: f64,
-        lon_deg: f64,
-        radius_m: f32,
-    },
-    Gnss {
-        mono_ns: u64,
-        utc_ns: u64,
-        lat_deg: f64,
-        lon_deg: f64,
-        alt_ellipsoid_m: f64,
-        h_acc_m: f32,
-        v_acc_m: f32,
-        vel_enu_mps: [f32; 3],
-        speed_acc_mps: f32,
-        has_velocity: bool,
-        is_mock_or_simulated: bool,
-        is_accessory_gnss: bool,
-        ext_time_delta_s: Option<f32>,
-    },
-    RawGnss {
-        mono_ns: u64,
-        time_nanos: i64,
-        full_bias_nanos: i64,
-        bias_nanos: f64,
-        bias_unc_nanos: f64,
-        drift_ns_per_s: f64,
-        hw_clock_discontinuity_count: u32,
-        band_id: u8,
-        has_agc: bool,
-        agc_level_db: Option<f32>,
-        median_cn0_resid_dbhz: f32,
-        cn0_mad_dbhz: f32,
-        cross_sv_fading_corr: Option<f32>,
-        raim_t_stat: Option<f32>,
-        raim_dof: u16,
-        sol_sep_d2: Option<f32>,
-        sol_sep_dof: u16,
-        osnma_status: u8,
-        sv_count: u16,
-    },
-}
-
-fn opt_f32(v: f32) -> Option<f32> {
-    if v.is_finite() { Some(v) } else { None }
-}
-
 pub fn write_scenario_mcap(path: &Path, sc: &crate::scenarios::Scenario) -> Result<usize, String> {
+    write_events_mcap(path, &sc.events, sc.kind.name())
+}
+
+/// Writes `events` in the given order, which should be the order in which they arrived: the engine
+/// reacts to late samples, and a sorted trace would hide that. `name` says what the trace shows.
+pub fn write_events_mcap(path: &Path, events: &[SensorEvent], name: &str) -> Result<usize, String> {
     let file = File::create(path).map_err(|e| e.to_string())?;
-    let mut writer = Writer::new(BufWriter::new(file)).map_err(|e| e.to_string())?;
+    let mut writer = Writer::new(BufWriter::new(file)).map_err(write_error)?;
 
     let schema = Arc::new(Schema {
         id: 1,
@@ -113,81 +50,16 @@ pub fn write_scenario_mcap(path: &Path, sc: &crate::scenarios::Scenario) -> Resu
         schema: Some(schema),
         message_encoding: "json".into(),
         metadata: BTreeMap::from([
-            ("scenario".into(), sc.kind.name().into()),
+            ("scenario".into(), name.into()),
             ("frame".into(), "ENU/FLU".into()),
-            ("version".into(), "0.1.0".into()),
+            ("version".into(), env!("CARGO_PKG_VERSION").into()),
         ]),
     });
 
     let mut written = 0usize;
-    for ev in &sc.events {
+    for ev in events {
         let seq = u32::try_from(written).map_err(|_| "MCAP sequence overflow (> u32::MAX)")?;
-        let wire = match *ev {
-            SensorEvent::Imu(s) => WireEvent::Imu {
-                mono_ns: s.mono_ns,
-                accel_mps2: s.accel_mps2,
-                gyro_rad_s: s.gyro_rad_s,
-                die_temp_c: opt_f32(s.die_temp_c),
-            },
-            SensorEvent::Baro(s) => WireEvent::Baro {
-                mono_ns: s.mono_ns,
-                pressure_pa: s.pressure_pa,
-                ambient_temp_c: s.ambient_temp_c,
-                relative_humidity_pct: s.relative_humidity_pct,
-            },
-            SensorEvent::Mag(s) => WireEvent::Mag {
-                mono_ns: s.mono_ns,
-                field_ut: s.field_ut,
-            },
-            SensorEvent::Speed(s) => WireEvent::Speed {
-                mono_ns: s.mono_ns,
-                speed_mps: s.speed_mps,
-                std_mps: s.std_mps,
-            },
-            SensorEvent::CoarseAnchor(a) => WireEvent::CoarseAnchor {
-                mono_ns: a.mono_ns,
-                lat_deg: a.lat_deg,
-                lon_deg: a.lon_deg,
-                radius_m: a.radius_m,
-            },
-            SensorEvent::Gnss(g) => WireEvent::Gnss {
-                mono_ns: g.mono_ns,
-                utc_ns: g.utc_ns,
-                lat_deg: g.lat_deg,
-                lon_deg: g.lon_deg,
-                alt_ellipsoid_m: g.alt_ellipsoid_m,
-                h_acc_m: g.h_acc_m,
-                v_acc_m: g.v_acc_m,
-                vel_enu_mps: g.vel_enu_mps,
-                speed_acc_mps: g.speed_acc_mps,
-                has_velocity: g.has_velocity,
-                is_mock_or_simulated: g.is_mock_or_simulated,
-                is_accessory_gnss: g.is_accessory_gnss,
-                ext_time_delta_s: opt_f32(g.ext_time_delta_s),
-            },
-            SensorEvent::RawGnss(r) => WireEvent::RawGnss {
-                mono_ns: r.mono_ns,
-                time_nanos: r.time_nanos,
-                full_bias_nanos: r.full_bias_nanos,
-                bias_nanos: r.bias_nanos,
-                bias_unc_nanos: r.bias_unc_nanos,
-                drift_ns_per_s: r.drift_ns_per_s,
-                hw_clock_discontinuity_count: r.hw_clock_discontinuity_count,
-                band_id: r.band_id,
-                has_agc: r.has_agc,
-                agc_level_db: opt_f32(r.agc_level_db),
-                median_cn0_resid_dbhz: r.median_cn0_resid_dbhz,
-                cn0_mad_dbhz: r.cn0_mad_dbhz,
-                cross_sv_fading_corr: opt_f32(r.cross_sv_fading_corr),
-                raim_t_stat: opt_f32(r.raim_t_stat),
-                raim_dof: r.raim_dof,
-                sol_sep_d2: opt_f32(r.sol_sep_d2),
-                sol_sep_dof: r.sol_sep_dof,
-                osnma_status: r.osnma_status,
-                sv_count: r.sv_count,
-            },
-        };
-        let payload = serde_json::to_vec(&wire).map_err(|e| e.to_string())?;
+        let payload = wire::to_json(ev).map_err(|e| e.to_string())?;
         let msg = Message {
             channel: channel.clone(),
             sequence: seq,
@@ -195,162 +67,144 @@ pub fn write_scenario_mcap(path: &Path, sc: &crate::scenarios::Scenario) -> Resu
             publish_time: ev.mono_ns(),
             data: payload.into(),
         };
-        writer.write(&msg).map_err(|e| e.to_string())?;
+        writer.write(&msg).map_err(write_error)?;
         written += 1;
     }
-    writer.finish().map_err(|e| e.to_string())?;
+    writer.finish().map_err(write_error)?;
     Ok(written)
+}
+
+fn write_error(e: McapError) -> String {
+    match e {
+        // Its own text does not say that the disk is full.
+        McapError::Io(e) => e.to_string(),
+        e => e.to_string(),
+    }
 }
 
 pub fn read_scenario_mcap(path: &Path) -> Result<Vec<SensorEvent>, String> {
     let file = File::open(path).map_err(|e| e.to_string())?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("MCAP path is not a regular file".into());
+    }
     if meta.len() > MAX_MCAP_BYTES {
         return Err(format!(
             "MCAP file {} bytes exceeds {MAX_MCAP_BYTES} byte safety cap",
             meta.len()
         ));
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.take(MAX_MCAP_BYTES)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+    let mut file = file.take(MAX_MCAP_BYTES);
+    // The lengths inside the file are untrusted: without a limit the reader allocates what they say.
+    let mut reader = MessageReader::new_with_options(
+        LinearReaderOptions::default()
+            .with_validate_chunk_crcs(true)
+            .with_validate_data_section_crc(true)
+            .with_record_length_limit(MAX_MCAP_RECORD_BYTES),
+    );
     let mut out = Vec::new();
-    for msg in mcap::MessageStream::new(&bytes).map_err(|e| e.to_string())? {
-        let msg = msg.map_err(|e| e.to_string())?;
-        if msg.channel.topic != TOPIC_RAW || msg.channel.message_encoding != "json" {
-            continue;
-        }
-        if msg.channel.schema.as_ref().map(|s| s.name.as_str()) != Some(SCHEMA_NAME) {
-            continue;
-        }
-        if msg.data.len() > 65_536 {
-            return Err("Oversized MCAP message payload".into());
-        }
-        let wire: WireEvent = serde_json::from_slice(&msg.data).map_err(|e| e.to_string())?;
-        let ev = match wire {
-            WireEvent::Imu {
-                mono_ns,
-                accel_mps2,
-                gyro_rad_s,
-                die_temp_c,
-            } => SensorEvent::Imu(ImuSample {
-                mono_ns,
-                accel_mps2,
-                gyro_rad_s,
-                die_temp_c: die_temp_c.unwrap_or(f32::NAN),
-            }),
-            WireEvent::Baro {
-                mono_ns,
-                pressure_pa,
-                ambient_temp_c,
-                relative_humidity_pct,
-            } => SensorEvent::Baro(BaroSample {
-                mono_ns,
-                pressure_pa,
-                ambient_temp_c,
-                relative_humidity_pct,
-            }),
-            WireEvent::Mag { mono_ns, field_ut } => {
-                SensorEvent::Mag(MagSample { mono_ns, field_ut })
+    let mut total_bytes: u64 = 0;
+    while let Some(event) = reader.next_event() {
+        let msg = match event.map_err(|e| e.to_string())? {
+            MessageReadEvent::ReadRequest(n) => {
+                let read = file.read(reader.insert(n)).map_err(|e| e.to_string())?;
+                reader.notify_read(read);
+                continue;
             }
-            WireEvent::Speed {
-                mono_ns,
-                speed_mps,
-                std_mps,
-            } => SensorEvent::Speed(SpeedSample {
-                mono_ns,
-                speed_mps,
-                std_mps,
-            }),
-            WireEvent::CoarseAnchor {
-                mono_ns,
-                lat_deg,
-                lon_deg,
-                radius_m,
-            } => SensorEvent::CoarseAnchor(CoarseAnchor {
-                mono_ns,
-                lat_deg,
-                lon_deg,
-                radius_m,
-            }),
-            WireEvent::Gnss {
-                mono_ns,
-                utc_ns,
-                lat_deg,
-                lon_deg,
-                alt_ellipsoid_m,
-                h_acc_m,
-                v_acc_m,
-                vel_enu_mps,
-                speed_acc_mps,
-                has_velocity,
-                is_mock_or_simulated,
-                is_accessory_gnss,
-                ext_time_delta_s,
-            } => SensorEvent::Gnss(GnssFix {
-                mono_ns,
-                utc_ns,
-                lat_deg,
-                lon_deg,
-                alt_ellipsoid_m,
-                h_acc_m,
-                v_acc_m,
-                vel_enu_mps,
-                speed_acc_mps,
-                has_velocity,
-                is_mock_or_simulated,
-                is_accessory_gnss,
-                ext_time_delta_s: ext_time_delta_s.unwrap_or(f32::NAN),
-            }),
-            WireEvent::RawGnss {
-                mono_ns,
-                time_nanos,
-                full_bias_nanos,
-                bias_nanos,
-                bias_unc_nanos,
-                drift_ns_per_s,
-                hw_clock_discontinuity_count,
-                band_id,
-                has_agc,
-                agc_level_db,
-                median_cn0_resid_dbhz,
-                cn0_mad_dbhz,
-                cross_sv_fading_corr,
-                raim_t_stat,
-                raim_dof,
-                sol_sep_d2,
-                sol_sep_dof,
-                osnma_status,
-                sv_count,
-            } => {
-                if band_id >= 4 || osnma_status > 2 {
-                    return Err("Invalid RawGnss band_id or osnma_status in MCAP".into());
-                }
-                SensorEvent::RawGnss(RawGnssSummary {
-                    mono_ns,
-                    time_nanos,
-                    full_bias_nanos,
-                    bias_nanos,
-                    bias_unc_nanos,
-                    drift_ns_per_s,
-                    hw_clock_discontinuity_count,
-                    band_id,
-                    has_agc,
-                    agc_level_db: agc_level_db.unwrap_or(f32::NAN),
-                    median_cn0_resid_dbhz,
-                    cn0_mad_dbhz,
-                    cross_sv_fading_corr: cross_sv_fading_corr.unwrap_or(f32::NAN),
-                    raim_t_stat: raim_t_stat.unwrap_or(f32::NAN),
-                    raim_dof,
-                    sol_sep_d2: sol_sep_d2.unwrap_or(f32::NAN),
-                    sol_sep_dof,
-                    osnma_status,
-                    sv_count,
-                })
-            }
+            MessageReadEvent::Message(msg) => msg,
         };
+        if msg.channel.topic != TOPIC_RAW
+            || msg.channel.message_encoding != "json"
+            || msg.channel.schema.as_ref().map(|s| s.name.as_str()) != Some(SCHEMA_NAME)
+        {
+            continue;
+        }
+        if msg.data.len() > MAX_JSONL_LINE_BYTES {
+            return Err(format!(
+                "message {}: {} bytes exceeds {MAX_JSONL_LINE_BYTES} byte safety cap",
+                out.len(),
+                msg.data.len()
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(msg.data.len() as u64);
+        if total_bytes > MAX_DECOMPRESSED_BYTES {
+            return Err(format!(
+                "MCAP payload exceeds {MAX_DECOMPRESSED_BYTES} byte safety cap"
+            ));
+        }
+        if out.len() >= MAX_EVENTS {
+            return Err(format!("MCAP exceeds {MAX_EVENTS} event safety cap"));
+        }
+        let ev = wire::from_json(&msg.data).map_err(|e| format!("message {}: {e}", out.len()))?;
         out.push(ev);
     }
     Ok(out)
+}
+
+/// Reads a text file with one event per line, in the JSON form used inside the MCAP trace. An app
+/// that cannot link this crate can log its sensor events like this.
+pub fn read_events_jsonl(path: &Path) -> Result<Vec<SensorEvent>, String> {
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("JSONL path is not a regular file".into());
+    }
+    if meta.len() > MAX_JSONL_BYTES {
+        return Err(format!(
+            "JSONL file {} bytes exceeds {MAX_JSONL_BYTES} byte safety cap",
+            meta.len()
+        ));
+    }
+    let mut reader = BufReader::new(file.take(MAX_JSONL_BYTES));
+    let mut buf = String::new();
+    let mut out = Vec::new();
+    let mut line_no = 0usize;
+    loop {
+        buf.clear();
+        let read = (&mut reader)
+            .take(MAX_JSONL_LINE_BYTES as u64 + 1)
+            .read_line(&mut buf)
+            .map_err(|e| format!("line {}: {e}", line_no + 1))?;
+        if read == 0 {
+            break;
+        }
+        line_no += 1;
+        if buf.len() > MAX_JSONL_LINE_BYTES {
+            return Err(format!(
+                "line {line_no}: exceeds {MAX_JSONL_LINE_BYTES} byte safety cap"
+            ));
+        }
+        // Some Windows editors put a byte-order mark in front of the text.
+        let line = buf.strip_prefix('\u{feff}').unwrap_or(&buf);
+        if !line.trim().is_empty() {
+            if out.len() >= MAX_EVENTS {
+                return Err(format!("JSONL exceeds {MAX_EVENTS} event safety cap"));
+            }
+            let ev = wire::from_json(line.as_bytes()).map_err(|e| {
+                // The parser sees one line at a time and would call each of them line 1.
+                let reason = e.to_string().replace(" at line 1 column ", " at column ");
+                format!("line {line_no}: {reason}")
+            })?;
+            out.push(ev);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_jsonl_line_is_refused() {
+        let path = std::env::temp_dir().join(format!(
+            "gekkzero_oversized_line_{}.jsonl",
+            std::process::id()
+        ));
+        let line = format!("{}\n", "x".repeat(MAX_JSONL_LINE_BYTES + 16));
+        std::fs::write(&path, line).unwrap();
+        let err = read_events_jsonl(&path).unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(err.contains("safety cap"), "unexpected error: {err}");
+    }
 }
