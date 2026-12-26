@@ -231,6 +231,17 @@ mod tests {
     }
 
     #[test]
+    fn one_tick_takes_a_bounded_part_of_a_backlog() {
+        let (mut host, mut prods) = host(&[1024]);
+        for k in 0..1_000 {
+            prods[0].try_push(imu(T0 + k * 2_500_000));
+        }
+        host.tick(T0 + 2_500_000_000);
+        let left = host.rx_streams[0].slots();
+        assert_eq!(left, 1_000 - MAX_DRAIN_PER_STREAM_PER_TICK);
+    }
+
+    #[test]
     fn many_streams_do_not_overflow_the_reorder_queue() {
         let (mut host, mut prods) = host(&[64; 6]);
         for k in 0..64 {

@@ -54,6 +54,44 @@ fn a_flipped_bit_is_an_error_or_harmless() {
     assert!(refused > 100, "only {refused} of 200 flips noticed");
 }
 
+/// A bug report may carry a recording of the whole phone, not only of this engine.
+#[test]
+fn other_topics_schemas_and_encodings_are_skipped() {
+    let path = temp_file("mixed.mcap");
+    let events = generate_scenario(ScenarioKind::CleanHighway, 42).events;
+    let mut writer = mcap::Writer::new(std::fs::File::create(&path).unwrap()).unwrap();
+    let text = r#"{"Speed":{"mono_ns":7,"speed_mps":1,"std_mps":1}}"#;
+    for (schema, topic, encoding) in [
+        ("gekkzero.v1.raw", "/other", "json"),
+        ("other", "/gekkzero/raw_events", "json"),
+        ("gekkzero.v1.raw", "/gekkzero/raw_events", "cbor"),
+        ("gekkzero.v1.raw", "/gekkzero/raw_events", "json"),
+    ] {
+        let schema = writer.add_schema(schema, "jsonschema", b"{}").unwrap();
+        let channel = writer
+            .add_channel(schema, topic, encoding, &Default::default())
+            .unwrap();
+        let header = mcap::records::MessageHeader {
+            channel_id: channel,
+            sequence: 0,
+            log_time: 7,
+            publish_time: 7,
+        };
+        writer
+            .write_to_known_channel(&header, text.as_bytes())
+            .unwrap();
+    }
+    writer.finish().unwrap();
+    assert_eq!(read_scenario_mcap(&path).unwrap().len(), 1);
+
+    // The first record after the magic claims to be 2^62 bytes long.
+    write_events_mcap(&path, &events[..10], "damaged").unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[8 + 1 + 7] = 0x40;
+    std::fs::write(&path, bytes).unwrap();
+    assert!(read_scenario_mcap(&path).is_err());
+}
+
 /// The file is the example that CONTRIBUTING.md points app developers to.
 #[test]
 fn json_lines_example_has_every_kind_of_event() {

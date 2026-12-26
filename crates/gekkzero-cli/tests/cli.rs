@@ -3,6 +3,9 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use gekkzero_core::types::SensorEvent;
+use gekkzero_replay::{ScenarioKind, generate_scenario, write_events_mcap};
+
 fn gekkzero(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_gekkzero"));
     command.args(args).current_dir(env!("CARGO_TARGET_TMPDIR"));
@@ -123,6 +126,54 @@ fn replay_shows_when_and_why_the_trust_state_changed() {
     let jammed = out.lines().find(|l| l.contains("JammedDenied")).unwrap();
     assert!(jammed.trim_start().starts_with("20."), "{jammed}");
     assert!(jammed.ends_with("RF_BROADBAND_JAMMING"), "{jammed}");
+}
+
+#[test]
+fn the_seed_reaches_the_scenario() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let trace = |seed: &str| {
+        let file = format!("seed_{seed}.mcap");
+        let (code, _, err) = run(&["record-mcap", "--seed", seed, "--out", &file]);
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        std::fs::read(dir.join(file)).unwrap()
+    };
+    assert_ne!(trace("42"), trace("43"));
+
+    let bench = |seed: &str| run(&["bench", "--seed", seed]).1;
+    let clean = |out: &str| {
+        let line = out.lines().find(|l| l.starts_with("clean_highway"));
+        line.unwrap().split_whitespace().nth(8).unwrap().to_string()
+    };
+    assert_ne!(clean(&bench("42")), clean(&bench("43")));
+}
+
+/// The table has to agree with the solutions it summarises.
+#[test]
+fn replay_and_inspect_tables_are_right() {
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tunnel_pvt.mcap");
+    let mut events = generate_scenario(ScenarioKind::TunnelBlackout60s, 42).events;
+    events.retain(|e| !matches!(e, SensorEvent::RawGnss(_)));
+    write_events_mcap(&file, &events, "tunnel").unwrap();
+
+    let columns = |l: &str| -> Vec<String> { l.split_whitespace().map(String::from).collect() };
+    let (_, out, _) = run(&["inspect-mcap", "tunnel_pvt.mcap"]);
+    let kinds: Vec<_> = out.lines().skip(2).map(columns).collect();
+    assert_eq!(kinds[0], ["Imu", "11001", "100.0", "0.00", "110.00"]);
+    // 49 intervals in 110 s.
+    assert_eq!(kinds[2], ["Gnss", "50", "0.4", "0.00", "110.00"]);
+
+    let (_, out, _) = run(&["replay", "tunnel_pvt.mcap"]);
+    // Without raw GNSS events the default is the tier of a phone that has none.
+    assert!(out.contains("110.0 s, CapabilityTier::PvtOnly"), "{out}");
+    let rows: Vec<_> = out.lines().skip(2).map(columns).collect();
+    assert!(rows.len() > 3, "{out}");
+    let number = |s: &String| s.parse::<f64>().unwrap();
+    let mut until = 0.0;
+    for row in &rows {
+        assert!((number(&row[0]) - until).abs() < 0.02, "{out}");
+        until = number(&row[0]) + number(&row[1]);
+    }
+    assert!((until - 110.0).abs() < 0.02, "{out}");
 }
 
 #[test]
