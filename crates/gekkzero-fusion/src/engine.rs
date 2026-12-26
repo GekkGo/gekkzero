@@ -1794,6 +1794,8 @@ mod tests {
         /// What the receiver claims on top of the truth.
         spoofed_speed: f64,
         gnss: bool,
+        /// AGC level and C/N0 residual, for a receiver that reports them.
+        radio: Option<(f32, f32)>,
         fixes_per_s: u64,
         has_velocity: bool,
         /// Time constant with which the receiver smooths the velocity.
@@ -1814,6 +1816,7 @@ mod tests {
                 handling: Vec3::ZERO,
                 spoofed_speed: 0.0,
                 gnss: true,
+                radio: None,
                 fixes_per_s: 1,
                 has_velocity: true,
                 smoothing_s: 0.01,
@@ -1866,6 +1869,10 @@ mod tests {
                 self.reported_velocity =
                     self.reported_velocity + (v - self.reported_velocity).scale(share);
                 if self.gnss && self.k % (100 / self.fixes_per_s) == 0 {
+                    if let Some((agc, cn0)) = self.radio {
+                        let raw = clean_raw(t, agc, cn0, 2.0);
+                        self.eng.push_event(SensorEvent::RawGnss(raw));
+                    }
                     let mut fix = east_fix(t, 0.0);
                     (fix.lat_deg, fix.lon_deg, fix.alt_ellipsoid_m) =
                         test_origin().enu_to_lla(self.position);
@@ -1935,6 +1942,19 @@ mod tests {
                     assert!(error.abs() < 0.4, "{pull_away}: {error}");
                 }
                 trip.drive(10.0, 0.0, assert_nominal);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_receiver_gain_is_not_an_attack() {
+        for step_db in [-1.6, -2.0, -4.0] {
+            let mut trip = Trip::new(15.0);
+            trip.radio = Some((34.0, 0.0));
+            trip.drive(20.0, 0.0, |_| {});
+            trip.radio = Some((34.0 + step_db, 0.3));
+            for accel in [0.0, 1.5, 0.0, -1.5] {
+                trip.drive(10.0, accel, assert_nominal);
             }
         }
     }

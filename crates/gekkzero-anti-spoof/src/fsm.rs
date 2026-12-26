@@ -4,7 +4,14 @@
 
 use gekkzero_core::types::IntegrityState;
 
-use crate::detectors::{COUNT_INTERVAL_NS, DetectorEvidence};
+use crate::detectors::{
+    COUNT_INTERVAL_NS, DetectorEvidence, LAYER_0_BIT, LAYER_3_BIT, LAYER_4_BIT, LAYER_5_BIT,
+};
+
+/// Layers whose evidence contradicts the clock or the motion of the vehicle. The radio and the
+/// ranges (layers 1 and 2) also change with the antenna, the device and its surroundings: on their
+/// own they raise suspicion, but never confirm it.
+const DECISIVE_LAYERS: u8 = LAYER_0_BIT | LAYER_3_BIT | LAYER_4_BIT | LAYER_5_BIT;
 
 #[derive(Clone, Copy, Debug)]
 pub struct RecoveryConfig {
@@ -202,11 +209,12 @@ impl TrustFsm {
             IntegrityState::SuspectSpoof => {
                 if n_layers >= 1 {
                     self.clear_streak = Streak::NONE;
+                    let decisive = n_layers >= 2 || (ev.layers_mask & DECISIVE_LAYERS) != 0;
                     let needed = match n_layers {
                         1 => self.cfg.confirm_epochs.saturating_add(2),
                         _ => self.cfg.confirm_epochs,
                     };
-                    if self.suspect_streak.grow(mono_ns) >= needed {
+                    if decisive && self.suspect_streak.grow(mono_ns) >= needed {
                         self.state = IntegrityState::ConfirmedSpoof;
                         self.from_spoof_recovery = true;
                         self.recovery_start_ns = 0;
@@ -354,7 +362,7 @@ impl TrustFsm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::detectors::LAYER_4_BIT;
+    use crate::detectors::{LAYER_1_BIT, LAYER_2_BIT};
 
     const SECOND: u64 = 1_000_000_000;
 
@@ -399,6 +407,22 @@ mod tests {
             let (fast_confirm, fast_back) = seconds_to_confirm_and_return(interval_ns);
             assert!((fast_confirm - confirm).abs() < 1.0, "{fast_confirm}");
             assert!((fast_back - back).abs() < 1.0, "{fast_back} vs {back}");
+        }
+    }
+
+    #[test]
+    fn radio_and_ranges_confirm_only_together() {
+        for (mask, confirms) in [
+            (LAYER_1_BIT, false),
+            (LAYER_2_BIT, false),
+            (LAYER_1_BIT | LAYER_2_BIT, true),
+        ] {
+            let mut fsm = nominal_fsm();
+            for t in 2..60 {
+                fsm.on_gnss_evidence(t * SECOND, &evidence(mask));
+                assert_ne!(fsm.state, IntegrityState::Nominal);
+            }
+            assert_eq!(fsm.state == IntegrityState::ConfirmedSpoof, confirms);
         }
     }
 

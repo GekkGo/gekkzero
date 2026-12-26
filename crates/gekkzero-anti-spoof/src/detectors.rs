@@ -45,17 +45,22 @@ pub fn classify_rf_2d(delta_agc_db: f32, delta_cn0_dbhz: f32, cn0_mad_dbhz: f32)
     if delta_agc_db >= -0.8 && delta_cn0_dbhz <= -3.0 && cn0_mad_dbhz >= 2.5 {
         return RfRegion::UrbanBlockage;
     }
-    // Overpowering spoofer: input power rises (AGC drops) while CN0 stays steady or climbs!
-    if delta_agc_db <= -1.5 && delta_cn0_dbhz >= 0.0 {
+    // Overpowering spoofer: input power rises (AGC drops) and C/N0 climbs with it.
+    if delta_agc_db <= -1.5 && delta_cn0_dbhz >= 1.0 {
         return RfRegion::OverpowerSpoof;
+    }
+    // Input power changed and nothing else did. Phones also change their gain with temperature, band
+    // and antenna: worth a hint, no more.
+    if delta_agc_db <= -1.5 && delta_cn0_dbhz > -1.0 {
+        return RfRegion::AmbiguousCarryOff;
     }
     // Broadband jammer: sharp AGC drop + sharp uniform CN0 drop
     if delta_agc_db <= -3.0 && delta_cn0_dbhz <= -5.0 && cn0_mad_dbhz < 4.5 {
         return RfRegion::BroadbandJamming;
     }
-    // Narrowband CW or notched jammer: strong AGC drop with negative CN0, or moderate drop with clear CN0 loss
+    // Narrowband CW or notched jammer: strong AGC drop with lower CN0, or moderate drop with clear CN0 loss
     // (avoids tripping JammedDenied on ~3σ ambient Gaussian noise like ΔAGC=-1.0 dB, ΔCN0=-0.18 dB-Hz!).
-    if (delta_agc_db <= -3.0 && delta_cn0_dbhz < 0.0)
+    if delta_agc_db <= -3.0
         || (delta_agc_db <= -1.5 && delta_cn0_dbhz <= -1.5 && cn0_mad_dbhz < 4.5)
     {
         return RfRegion::CwOrNotchedJam;
@@ -71,6 +76,8 @@ pub fn classify_rf_2d(delta_agc_db: f32, delta_cn0_dbhz: f32, cn0_mad_dbhz: f32)
 pub struct AntiSpoofConfig {
     pub cusum_k: f64,
     pub cusum_h: f64,
+    /// Lower limit while the radio signal hints at an attack as well (`soft_anomaly`).
+    pub cusum_h_with_hint: f64,
     pub cusum_ar1_rho: f64,
     pub max_physical_speed_mps: f64,
     pub max_utc_delta_s: f64,
@@ -83,6 +90,7 @@ impl Default for AntiSpoofConfig {
         Self {
             cusum_k: 0.5,
             cusum_h: 9.0,
+            cusum_h_with_hint: 5.0,
             // Velocity residuals have much weaker lag-1 correlation than pseudorange multipath;
             // ρ=0.75 attenuates sustained 2 m/s carry-offs by 0.378x and causes CUSUM to stall!
             cusum_ar1_rho: 0.25,
@@ -482,7 +490,12 @@ impl LayerState {
                     self.vel_cusum_x.update(ex);
                     self.vel_cusum_y.update(ey);
                 }
-                if self.vel_cusum_x.stat().max(self.vel_cusum_y.stat()) > self.cfg.cusum_h {
+                let limit = if ev.soft_anomaly {
+                    self.cfg.cusum_h_with_hint
+                } else {
+                    self.cfg.cusum_h
+                };
+                if self.vel_cusum_x.stat().max(self.vel_cusum_y.stat()) > limit {
                     ev.fault_reasons |= fault_reasons::SHADOW_CUSUM_RAMP;
                     l4_trip = true;
                 }
@@ -550,5 +563,28 @@ impl LayerState {
 
         self.log_odds_ema = (0.75 * self.log_odds_ema + 0.25 * ev.log_odds).clamp(-6.0, 8.0);
         ev.spoof_score = sigmoid(self.log_odds_ema) as f32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_of_gain_alone_is_only_a_hint() {
+        for agc in [-1.6, -3.0, -6.0] {
+            for cn0 in [-0.9, 0.0, 0.9] {
+                let region = classify_rf_2d(agc, cn0, 2.0);
+                assert_eq!(region, RfRegion::AmbiguousCarryOff, "{agc} {cn0}");
+            }
+            let region = classify_rf_2d(agc, 2.0, 2.0);
+            assert_eq!(region, RfRegion::OverpowerSpoof, "{agc}");
+            let region = classify_rf_2d(agc, -2.0, 2.0);
+            assert_eq!(region, RfRegion::CwOrNotchedJam, "{agc}");
+        }
+        let region = classify_rf_2d(-6.0, -8.0, 2.0);
+        assert_eq!(region, RfRegion::BroadbandJamming);
+        assert_eq!(classify_rf_2d(-0.5, 0.0, 2.0), RfRegion::Nominal);
+        assert_eq!(classify_rf_2d(0.0, -6.0, 4.0), RfRegion::UrbanBlockage);
     }
 }
