@@ -158,6 +158,8 @@ pub struct GekkZeroEngine {
     common_error: [f64; 2],
     /// Since when GNSS has been arriving without being trusted.
     rejected_since_ns: Option<u64>,
+    /// Dead reckoning gave way to a signal it had contradicted, and nothing told which was wrong.
+    restarted_in_doubt: bool,
     /// For how long it has been trusted since the last start.
     trusted_ns: u64,
     /// Since when the rejected signal has been showing that the heading is wrong.
@@ -214,6 +216,7 @@ impl GekkZeroEngine {
             velocity_delay: VelocityDelay::new(),
             common_error: [0.0; 2],
             rejected_since_ns: None,
+            restarted_in_doubt: false,
             trusted_ns: 0,
             refuted_since_ns: None,
             rejected_course: None,
@@ -912,7 +915,9 @@ impl GekkZeroEngine {
         }
         let vetoed =
             g.is_mock_or_simulated || self.pending_raw_ev.is_some_and(|(_, ev)| ev.hard_veto);
-        if self.is_lost(epoch_ns) && !vetoed {
+        let refuted = self.is_refuted(epoch_ns);
+        if (refuted || self.is_outlasted(epoch_ns)) && !vetoed {
+            self.restarted_in_doubt = !refuted;
             self.start_at(g, epoch_ns);
             // Nor is this signal proven: say so until it has served its time.
             self.eskf
@@ -1127,6 +1132,7 @@ impl GekkZeroEngine {
         let action = self.fsm.on_gnss_evidence(epoch_ns, &ev);
         if action.accept_gnss_pos {
             self.anchor_utc(g);
+            self.restarted_in_doubt &= !ev.osnma_verified;
         }
         let mut continuity_break = false;
 
@@ -1301,18 +1307,24 @@ impl GekkZeroEngine {
         self.pending_continuity_break = true;
     }
 
-    /// Whether dead reckoning is more likely to be wrong than the signal it contradicts. Patience alone
+    /// Whether dead reckoning, which contradicts the signal, is itself known to be wrong. Patience
     /// proves nothing: a false signal may last for hours.
-    fn is_lost(&self, epoch_ns: u64) -> bool {
-        let Some(since) = self.rejected_since_ns else {
+    fn is_refuted(&self, epoch_ns: u64) -> bool {
+        if self.rejected_since_ns.is_none() {
             return false;
-        };
-        let lasts = |since: u64, limit: u64| epoch_ns.saturating_sub(since) > limit;
+        }
         let speed = libm::hypot(self.eskf.v.x, self.eskf.v.y);
         let flies = (self.context_flags & context_flags::AIRBORNE_CABIN) != 0;
-        (self.trusted_ns < PROOF_NS && lasts(since, MAX_REJECTION_NS))
-            || (self.refuted_since_ns).is_some_and(|since| lasts(since, MIN_REFUTATION_NS))
-            || (speed > MAX_SPEED && !flies)
+        (speed > MAX_SPEED && !flies)
+            || (self.refuted_since_ns)
+                .is_some_and(|since| epoch_ns.saturating_sub(since) > MIN_REFUTATION_NS)
+    }
+
+    /// Whether the signal has contradicted for long a track that was hardly proven itself.
+    fn is_outlasted(&self, epoch_ns: u64) -> bool {
+        self.trusted_ns < PROOF_NS
+            && (self.rejected_since_ns)
+                .is_some_and(|since| epoch_ns.saturating_sub(since) > MAX_REJECTION_NS)
     }
 
     fn forget_recovery(&mut self) {
@@ -1393,7 +1405,8 @@ impl GekkZeroEngine {
         sol.hpl_m = raw_hpl.max(mp_floor_h_m) as f32;
         sol.vpl_m = raw_vpl.max(mp_floor_v_m) as f32;
         sol.hpl_is_overbound = self.cfg.capability_tier != CapabilityTier::PvtOnly
-            && self.fsm.state == IntegrityState::Nominal;
+            && self.fsm.state == IntegrityState::Nominal
+            && !self.restarted_in_doubt;
 
         sol.nav_mode = if !self.eskf.initialized {
             NavMode::Initializing
@@ -2528,6 +2541,7 @@ mod tests {
             }
             assert!(longest > 0 && longest < 8_000, "{error}: {longest}");
             assert_nominal(trip.eng.last_solution());
+            assert!(trip.eng.last_solution().hpl_is_overbound);
             assert!(trip.heading_error() < 0.05, "{}", trip.heading_error());
             assert!(trip.horizontal_error() < 3.0, "{}", trip.horizontal_error());
         }
@@ -2591,6 +2605,7 @@ mod tests {
     fn an_accusation_does_not_last_for_ever() {
         let mut trip = Trip::new(0.0);
         trip.drive(20.0, 0.0, |_| {});
+        assert!(trip.eng.last_solution().hpl_is_overbound);
         // A car that was towed, or a deception that will not end.
         trip.position = Vec3::new(3_000.0, 0.0, 0.0);
         let mut trusted_s = 0;
@@ -2605,6 +2620,8 @@ mod tests {
         }
         assert!(trusted_s > 0);
         assert!(trip.horizontal_error() < 3.0, "{}", trip.horizontal_error());
+        // In the second case the error is 3 km, so there is no bound to promise.
+        assert!(!trip.eng.last_solution().hpl_is_overbound);
     }
 
     #[test]
