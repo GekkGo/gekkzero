@@ -16,9 +16,9 @@ pub mod matcher;
 pub mod tile;
 
 pub use format::{
-    EDGE_RECORD_V2_LEN, EdgeRecordV2, EdgeStructure, GGTILE_HEADER_LEN, GGTILE_MAGIC,
-    GGTILE_VERSION, MAX_ROOT_DIR_LEN, NodeType, ROOT_DIR_ENTRY_LEN, RootDirEntry, TileHeaderV2,
-    digest_algo, edge_flags, fnv1a_256,
+    EDGE_RECORD_V2_LEN, EdgeRecordV2, EdgeStructure, GGTILE_HEADER_LEN, GGTILE_HEADER_METADATA_LEN,
+    GGTILE_MAGIC, GGTILE_VERSION, MAX_ROOT_DIR_LEN, NodeType, ROOT_DIR_ENTRY_LEN, RootDirEntry,
+    TileHeaderV2, blake3_content_digest, digest_algo, edge_flags, fnv1a_256,
 };
 pub use hilbert::{MAX_S2_LEVEL, MIN_S2_LEVEL, lat_lon_to_s2_hilbert};
 pub use matcher::{GraphMatcher, Hypothesis, K_MAX, MatchEstimate, PRUNE_NEG_LOG_LIK};

@@ -3,7 +3,7 @@
 //! Fixed Geospatial Audit #2, #3, #4, #5, #8, #9, #12, #19, #20:
 //! - 64-bit bounds check (`root_dir_len > MAX_ROOT_DIR_LEN as u64`, safe on `wasm32`).
 //! - All ten `u64` fields aligned at offsets `16..96`; `content_digest` 32B-aligned at `96..128`.
-//! - Explicit `digest_algo: u8` (`0 = none/dev_fnv1a256`, `1 = blake3`) instead of mislabeling FNV1a.
+//! - Explicit `digest_algo: u8` (`0 = none/dev_fnv1a256`, `1 = BLAKE3` over header metadata and length-framed sections).
 //! - Real sorted 24-byte Hilbert `RootDirEntry` (`cell_id, rel_off, len, flags`) + zero-alloc binary search!
 //! - Explicit **CW+ from True North** bearing docs (`bearing_start_q`/`bearing_end_q`) + `yaw_enu_start_rad()`.
 //! - `mean_curv` standardized at **`1e-4 rad/m`** (covers `R >= 78.7 m`).
@@ -297,18 +297,37 @@ impl TileHeaderV2 {
         true
     }
 
-    /// Recompute `content_digest` over `root_dir || tile_data`. This reads the whole archive, so run
-    /// it once after a download. `None` means it cannot be checked: the archive carries no digest
-    /// (all zeros), uses BLAKE3, which this crate does not implement, or has sections out of bounds.
+    /// Recompute `content_digest` over the header metadata and declared sections. This reads the
+    /// whole archive, so run it once after a download. `None` means it cannot be checked: the
+    /// archive carries no digest (all zeros) or has sections out of bounds.
     ///
-    /// The FNV-1a digest finds corruption. It does not protect against a deliberate change.
+    /// `digest_algo = 1` (BLAKE3) covers the 96-byte header prefix (magic through `dict_len`, every
+    /// header byte before `content_digest`) and the `root_dir`, `leaf_dir`, `meta_cbor`, `dict` and
+    /// `tile_data` sections in that order, each framed with its little-endian `u64` length. See
+    /// [`blake3_content_digest`]. `digest_algo = 0` is the legacy FNV-1a digest over
+    /// `root_dir || tile_data`; it finds corruption but does not protect against a deliberate change.
     pub fn verify_digest(&self, archive: &[u8]) -> Option<bool> {
-        if self.digest_algo != digest_algo::NONE_OR_DEV_FNV1A256 || self.content_digest == [0; 32] {
+        if self.content_digest == [0; 32] {
             return None;
         }
-        let dir = section(archive, self.root_dir_off, self.root_dir_len)?;
-        let tiles = section(archive, self.tile_data_off, self.tile_data_len)?;
-        Some(fnv1a_256(&[dir, tiles]) == self.content_digest)
+        let computed = match self.digest_algo {
+            digest_algo::NONE_OR_DEV_FNV1A256 => {
+                let dir = section(archive, self.root_dir_off, self.root_dir_len)?;
+                let tiles = section(archive, self.tile_data_off, self.tile_data_len)?;
+                fnv1a_256(&[dir, tiles])
+            }
+            digest_algo::BLAKE3 => {
+                let header = archive.get(..GGTILE_HEADER_METADATA_LEN)?;
+                let root_dir = section(archive, self.root_dir_off, self.root_dir_len)?;
+                let leaf_dir = section(archive, self.leaf_dir_off, self.leaf_dir_len)?;
+                let meta_cbor = section(archive, self.meta_cbor_off, self.meta_cbor_len)?;
+                let dict = section(archive, self.dict_off, self.dict_len)?;
+                let tile_data = section(archive, self.tile_data_off, self.tile_data_len)?;
+                blake3_content_digest(header, &[root_dir, leaf_dir, meta_cbor, dict, tile_data])
+            }
+            _ => return None,
+        };
+        Some(computed == self.content_digest)
     }
 
     /// Zero-alloc binary search in the archive's sorted root directory for raw (`compression == 0`) tiles.
@@ -443,7 +462,24 @@ impl EdgeRecordV2 {
     }
 }
 
-/// `digest_algo = 0`: four 64-bit FNV-1a lanes with different offsets over the concatenated `sections`.
+/// Header bytes before `content_digest` (magic, version, flags and section descriptors).
+pub const GGTILE_HEADER_METADATA_LEN: usize = 96;
+
+/// `digest_algo = 1`: BLAKE3 over the 96-byte header prefix and each section in order, all framed
+/// with their little-endian `u64` length. The sections are `root_dir`, `leaf_dir`, `meta_cbor`,
+/// `dict` and `tile_data`; alignment padding is not covered.
+pub fn blake3_content_digest(header_prefix: &[u8], sections: &[&[u8]]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&(header_prefix.len() as u64).to_le_bytes());
+    hasher.update(header_prefix);
+    for s in sections {
+        hasher.update(&(s.len() as u64).to_le_bytes());
+        hasher.update(s);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// `digest_algo = 0` (legacy): four 64-bit FNV-1a lanes with different offsets over the concatenated `sections`.
 pub fn fnv1a_256(sections: &[&[u8]]) -> [u8; 32] {
     let mut out = [0u8; 32];
     for (lane, chunk) in out.chunks_exact_mut(8).enumerate() {
@@ -458,6 +494,9 @@ pub fn fnv1a_256(sections: &[&[u8]]) -> [u8; 32] {
 }
 
 fn section(archive: &[u8], off: u64, len: u64) -> Option<&[u8]> {
+    if len == 0 {
+        return Some(&[]);
+    }
     let start = usize::try_from(off).ok()?;
     let end = usize::try_from(off.checked_add(len)?).ok()?;
     archive.get(start..end)
@@ -574,6 +613,18 @@ mod tests {
         assert_eq!(ed, edge);
         assert!((ed.bearing_start_deg() - 90.0).abs() < 1e-6);
         assert!(ed.yaw_enu_start_rad().abs() < 1e-6);
+    }
+
+    #[test]
+    fn blake3_digest_covers_header_and_frames_sections() {
+        let header = [0x42u8; GGTILE_HEADER_METADATA_LEN];
+        let framed = blake3_content_digest(&header, &[b"ab", b"c"]);
+        assert_ne!(framed, blake3_content_digest(&header, &[b"a", b"bc"]));
+        assert_ne!(framed, blake3_content_digest(&header, &[b"abc"]));
+        assert_ne!(framed, blake3_content_digest(&header, &[b"ab", b"c", b""]));
+        let mut other = header;
+        other[0] ^= 1;
+        assert_ne!(framed, blake3_content_digest(&other, &[b"ab", b"c"]));
     }
 
     #[test]

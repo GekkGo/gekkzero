@@ -77,8 +77,7 @@ fn inspect(path: &Path) -> Result<String, String> {
     let digest = match hdr.verify_digest(&archive) {
         Some(true) => "matches",
         Some(false) => return Err(format!("{name} is damaged: the digest does not match")),
-        None if hdr.digest_algo == 0 => "absent",
-        None => "BLAKE3, not checked",
+        None => "absent",
     };
     let compression = ["none", "LZ4", "Zstd"][usize::from(hdr.compression)];
     let mut text = format!(

@@ -581,7 +581,7 @@ Reproduce locally with `cargo run --release -p gekkzero-cli -- bench --verify-de
 
 ### Implementation notes
 - **`gekkzero-ffi` unwind policy:** Workspace `[profile.release]` uses `panic = "abort"`. Host callers requiring `catch_unwind` containment must compile `gekkzero-ffi` with `panic = "unwind"`.
-- **`.ggtile` dev digest:** `gekkzero-graphc` currently writes a non-cryptographic FNV1a-256 digest explicitly tagged `digest_algo = 0` (`BLAKE3` is planned for `digest_algo = 1`). `TileHeaderV2::verify_digest` checks it. It finds corruption, not tampering.
+- **`.ggtile` content digest:** `gekkzero-graphc` writes a BLAKE3 digest (`digest_algo = 1`) over the header metadata and length-framed sections. `TileHeaderV2::verify_digest` checks it, and still checks legacy FNV1a-256 archives (`digest_algo = 0`), which find corruption but not tampering.
 - **Roadmap vs. shipped:** Today's workspace delivers `v0.2` (field robustness, anti-spoofing hardening, C ABI v2, `.ggtile` v2, and Rust `GraphMatcher` integration in `GekkZeroEngine`). Planned next: exposing map matching on C ABI/WASM, OSM/Overture full-city compiler, public real-world dataset loaders (GSDC / UrbanNav / TEXBAT) and RTK `gekkzero-dubai-bench`, UniFFI Swift/Kotlin packages, optional off-RT `full-fgo` banded-Cholesky smoother, and `rclrs` ROS 2 / MAVLink (`#232`/`#331`) adapters.
 
 ### Build and verify
@@ -633,7 +633,7 @@ erDiagram
         u8 digest_algo "0=dev_FNV1a 1=BLAKE3"
         u64 root_dir_off "128 (8B aligned)"
         u64 tile_data_off ">=128, %64==0 if raw"
-        bytes32 content_digest "over root_dir || tile_data"
+        bytes32 content_digest "BLAKE3 over header metadata + framed sections"
     }
     ROOT_DIR_ENTRY {
         u64 cell_id "S2 Hilbert L13-L15"
@@ -674,7 +674,7 @@ erDiagram
 
 ### Great First Contributions
 - **Real-world `.mcap` traces:** Dual-phone (iOS + Android) drives through tunnels, multi-level interchanges, spiral garages, or urban glass canyons — plus public dataset loaders (**GSDC**, **UrbanNav**, **EuRoC MAV**, **IO-VNBD**, **OxIOD**). See [Recording a Trace](CONTRIBUTING.md#recording-a-trace).
-- **Tile compiler (`gekkzero-graphc`):** OSM/Overture PBF ingestion, adaptive S2 L13–L15 splitting, and real `blake3` digest (`digest_algo = 1`).
+- **Tile compiler (`gekkzero-graphc`):** OSM/Overture PBF ingestion and adaptive S2 L13–L15 splitting.
 - **Platform SDK bindings:** `uniffi` XCFramework (Swift 6 `@Sendable`), Android AAR (`GnssMeasurementsEvent` + `getGnssAutomaticGainControls()`), Python wheel, and **ROS 2 / MAVLink** adapters.
 - **Anti-spoofing & estimation:** Isolated Layer 4 CUSUM replay benchmark (calibrated against real urban-canyon AR(1) residuals), `s_gz` gyro scale-factor ablation for spiral parking ramps, and a finer global EGM2008 geoid grid (now 5°, 2 m 1σ).
 - **Testing & tooling:** `proptest`/fuzz harnesses on `TileHeaderV2::decode`, `TileView::parse`, and `gekkzero-ffi`.

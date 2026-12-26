@@ -27,6 +27,7 @@ categories = ["embedded", "no-std", "science::robotics", "wasm"]
 
 [workspace.dependencies]
 libm = "0.2.16"
+blake3 = { version = "1.8.9", default-features = false, features = ["pure"] }
 rtrb = "0.4.1"
 mcap = "0.26.0"
 serde = { version = "1.0.230", features = ["derive"] }

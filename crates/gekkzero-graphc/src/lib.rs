@@ -5,7 +5,7 @@
 //!   non-finite values, or vertex offset `> 1638.35 m` (NO silent `i16` clipping!).
 //! - 64-byte aligned `tile_data_off` (`192 % 64 == 0`) when `compression == 0`.
 //! - Real sorted 24-byte `RootDirEntry` with `lat_lon_to_s2_hilbert`.
-//! - `digest_algo::NONE_OR_DEV_FNV1A256` explicitly tagged (honest non-crypto dev digest).
+//! - BLAKE3 content digest (`digest_algo::BLAKE3`) over header metadata and length-framed sections.
 //! - `mean_curv` consistently scaled in **`1e-4 rad/m`**, fixed `prev_yaw: Option<f64>`.
 //! - Wrapped `enu_yaw_to_bearing_u16` (CW+ from True North, zero saturation at `359.999°`).
 //! - Closed Dubai demo corridor ramp portal (`PortalExit` node + valid surface continuation).
@@ -13,9 +13,10 @@
 #![deny(clippy::all)]
 
 use gekkzero_graph::{
-    EDGE_RECORD_V2_LEN, EdgeRecordV2, EdgeStructure, GGTILE_HEADER_LEN, GGTILE_VERSION,
-    NODE_RECORD_LEN, NodeType, ROOT_DIR_ENTRY_LEN, RootDirEntry, TILE_HEADER_LEN, TileHeaderV2,
-    TileNode, TileView, digest_algo, edge_flags, fnv1a_256, lat_lon_to_s2_hilbert,
+    EDGE_RECORD_V2_LEN, EdgeRecordV2, EdgeStructure, GGTILE_HEADER_LEN, GGTILE_HEADER_METADATA_LEN,
+    GGTILE_VERSION, NODE_RECORD_LEN, NodeType, ROOT_DIR_ENTRY_LEN, RootDirEntry, TILE_HEADER_LEN,
+    TileHeaderV2, TileNode, TileView, blake3_content_digest, digest_algo, edge_flags,
+    lat_lon_to_s2_hilbert,
 };
 
 const MAX_I16_COORD_M: f64 = 1638.35;
@@ -359,16 +360,13 @@ pub fn compile_single_tile(
     let mut dir_bytes = [0u8; ROOT_DIR_ENTRY_LEN];
     entry.encode(&mut dir_bytes);
 
-    // Explicitly labeled non-crypto dev digest over directory + tile payload.
-    let content_digest = fnv1a_256(&[&dir_bytes, &tile]);
-
-    let hdr = TileHeaderV2 {
+    let mut hdr = TileHeaderV2 {
         version: GGTILE_VERSION,
         flags: 0,
         crs_flags: 0,
         tile_scheme: 0,
         compression: 0,
-        digest_algo: digest_algo::NONE_OR_DEV_FNV1A256,
+        digest_algo: digest_algo::BLAKE3,
         root_dir_off,
         root_dir_len,
         leaf_dir_off: tile_data_off,
@@ -379,11 +377,16 @@ pub fn compile_single_tile(
         tile_data_len: tile.len() as u64,
         dict_off: 0,
         dict_len: 0,
-        content_digest,
+        content_digest: [0; 32],
     };
-    let mut archive = Vec::with_capacity(tile_data_off as usize + tile.len());
     let mut hb = [0u8; GGTILE_HEADER_LEN];
     hdr.encode(&mut hb);
+    hdr.content_digest = blake3_content_digest(
+        &hb[..GGTILE_HEADER_METADATA_LEN],
+        &[&dir_bytes, &[], &[], &[], &tile],
+    );
+    hdr.encode(&mut hb);
+    let mut archive = Vec::with_capacity(tile_data_off as usize + tile.len());
     archive.extend_from_slice(&hb);
     archive.extend_from_slice(&dir_bytes);
     archive.resize(tile_data_off as usize, 0);

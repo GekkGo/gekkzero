@@ -62,7 +62,7 @@ cargo run --release -p gekkzero-cli -- replay drive.mcap         # when and why 
 
 - **Field traces (`.mcap`, see [Recording a Trace](#recording-a-trace)):** Dual-phone (iOS + Android) recordings through tunnels, glass canyons, spiral garages, or interchanges (no PII, no proprietary vendor data).
 - **Public dataset loaders:** Fetch scripts (never redistributing dataset bytes) for **GSDC**, **UrbanNav**, **EuRoC MAV**, **IO-VNBD**, and **OxIOD**.
-- **Tile compiler (`gekkzero-graphc`):** OSM/Overture PBF ingestion, adaptive S2 L13–L15 splitting, and real `blake3` archive digests (`digest_algo = 1`).
+- **Tile compiler (`gekkzero-graphc`):** OSM/Overture PBF ingestion and adaptive S2 L13–L15 splitting.
 - **Bindings & adapters:** `uniffi` XCFramework (Swift 6 `@Sendable`), Android AAR (`GnssMeasurementsEvent` + `getGnssAutomaticGainControls()`), Python wheels, ROS 2 (`rclrs`), and MAVLink (`#232`/`#331`).
 - **Testing & math verification:** Fuzzing / `proptest` on `TileHeaderV2::decode`, `TileView::parse`, and `gekkzero-ffi`; isolated Layer 4 AR(1)-CUSUM replay calibration; `s_gz` gyro scale-factor ablation.
 

@@ -3,6 +3,14 @@
 All notable changes to **GekkZero** are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project intends to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) starting at `1.0.0`.
 
+## [Unreleased]
+
+### Added
+- `gekkzero-graph`: `TileHeaderV2::verify_digest` checks BLAKE3 content digests (`digest_algo = 1`) over header metadata and length-framed sections, and `blake3_content_digest` computes them without allocation or `unsafe`.
+
+### Changed
+- `gekkzero-graphc` writes BLAKE3 archive digests (`digest_algo = 1`) instead of the dev FNV1a-256 digest (`digest_algo = 0`). `verify_digest` still checks legacy FNV1a-256 archives.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added
