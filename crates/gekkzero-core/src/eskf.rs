@@ -107,6 +107,9 @@ const ACCEL_HOLD_S: f64 = 1.0;
 const GYRO_SCALE_STD: f64 = 0.02;
 /// A linear filter cannot make use of a worse heading (rad, 1σ).
 const MAX_HEADING_STD: f64 = 0.35;
+/// Braking dips the nose of a car by some 0.005 rad per m/s², but it still moves along the road. Ten
+/// updates in a row see the same error, hence three times that.
+const DIP_STD_PER_MPS2: f64 = 0.015;
 /// Turn rate (rad/s) and tilt change (rad/√s) a road vehicle may undergo unobserved, 1σ.
 const COAST_YAW_RATE: f64 = 0.3;
 const COAST_TILT_RW: f64 = 0.03;
@@ -753,18 +756,19 @@ impl FejEskf {
         (resid, h)
     }
 
-    /// Apply dynamic Non-Holonomic Constraint update (`v_y^V = 0, v_z^V = 0`).
+    /// Apply dynamic Non-Holonomic Constraint update (`v_y^V = 0, v_z^V = 0`). `accel_v` is the
+    /// specific force along the axes of the car.
     pub fn update_nhc(
         &mut self,
         gyro_m: Vec3,
-        accel_lat_abs: f64,
+        accel_v: Vec3,
         roughness_var: f64,
         scale_r: f64,
         nis_gate: f64,
     ) -> NhcUpdateResult {
         let v_v = self.vehicle_velocity_v(gyro_m);
         let usable = self.heading_known && self.mount_known;
-        if !usable || v_v.x.abs() < 1.5 || accel_lat_abs > 4.0 {
+        if !usable || v_v.x.abs() < 1.5 || accel_v.y.abs() > 4.0 {
             return NhcUpdateResult {
                 residual: [v_v.y, v_v.z],
                 nis: 0.0,
@@ -776,9 +780,10 @@ impl FejEskf {
             .z
             .abs();
         let lat_term = 0.04 * v_v.x.abs() * omega_z;
-        let bank_term = 0.05 * accel_lat_abs;
+        let bank_term = 0.05 * accel_v.y;
+        let dip_term = DIP_STD_PER_MPS2 * accel_v.x * v_v.x;
         let var_y = (0.15 * 0.15 + lat_term * lat_term + bank_term * bank_term) * scale_r;
-        let var_z = (0.12 * 0.12 + 0.08 * roughness_var.max(0.0)) * scale_r;
+        let var_z = (0.12 * 0.12 + 0.08 * roughness_var.max(0.0) + dip_term * dip_term) * scale_r;
         let r = [[var_y, 0.0], [0.0, var_z]];
         // Measurement is z = 0, so innovation ν = 0 - h(x) = -resid
         let nu = [-resid[0], -resid[1]];
@@ -1393,6 +1398,36 @@ mod tests {
         );
     }
 
+    /// The nose dips under the brakes, but the car still moves along the road.
+    #[test]
+    fn a_dipping_nose_is_not_a_slope() {
+        const BRAKING: f64 = 4.0;
+        let mut eskf = FejEskf::new(EskfConfig {
+            lever_arm_vp_v: Vec3::ZERO,
+            ..EskfConfig::default()
+        });
+        let v = Vec3::new(25.0, 0.0, 0.0);
+        eskf.initialize(Vec3::ZERO, v, Quat::IDENTITY, Quat::IDENTITY);
+        for (idx, std) in [(IDX_V, 0.3), (IDX_THETA, 0.01), (IDX_PHI_VP, 0.01)] {
+            eskf.set_cov_block(idx, Mat3::IDENTITY.scale(std * std));
+        }
+        let dip = 0.005 * BRAKING;
+        for k in 0..400 {
+            let rate = if k < 50 { dip / 0.5 } else { 0.0 };
+            let pitch = dip * (f64::from(k) / 50.0).min(1.0);
+            let to_phone = Quat::exp(Vec3::new(0.0, pitch, 0.0)).conj().to_mat3();
+            let force = to_phone.mul_vec(Vec3::new(-BRAKING, 0.0, 9.7897));
+            let gyro = Vec3::new(0.0, rate, 0.0);
+            eskf.propagate_imu(force, gyro, 0.01, 1.0);
+            if k % 10 == 0 {
+                eskf.update_nhc(gyro, force, 0.0, 1.0, 13.82);
+            }
+        }
+        let [east, _] = eskf.level_accel(Vec3::new(0.0, 0.0, 9.7897));
+        let error = (east / 9.7897 - dip).abs();
+        assert!(error < 0.5 * dip, "{error} of {dip}");
+    }
+
     #[test]
     fn yaw_std_follows_up_whatever_way_the_phone_is_mounted() {
         let mut eskf = FejEskf::new(EskfConfig::default());
@@ -1457,7 +1492,7 @@ mod tests {
         // It has gained 2.2 m/s in some direction, give or take the levelling error.
         let std = max_horizontal_std(&eskf.vel_cov_enu());
         assert!((2.2..3.5).contains(&std), "{std}");
-        let nhc = eskf.update_nhc(Vec3::ZERO, 0.0, 0.0, 1.0, 1e6);
+        let nhc = eskf.update_nhc(Vec3::ZERO, Vec3::ZERO, 0.0, 1.0, 1e6);
         assert!(!nhc.accepted);
     }
 

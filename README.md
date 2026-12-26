@@ -180,7 +180,7 @@ classDiagram
         +f64 cov[24][24]
         +propagate_imu(accel, gyro, dt, mount_scale)
         +nhc_residual_and_jacobian(gyro)
-        +update_nhc(gyro, a_lat, rough, scale_r, gate)
+        +update_nhc(gyro, accel_v, rough, scale_r, gate)
         +update_gnss_pos(meas_enu, r_pos, gate)
         +update_gnss_vel(meas_vel, r_vel, gate)
         +update_baro_height(rel_h, z_ref, std_m, gate)

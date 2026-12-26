@@ -415,8 +415,7 @@ impl GekkZeroEngine {
             let f_v = self.eskf.q_vp.to_mat3().mul_vec(f_corr);
             // Mount-invariant vertical-shock guard (avoids deadlocking portrait phones with q_vp == I).
             if (f_corr.norm() - g_local).abs() <= 4.0 {
-                self.eskf
-                    .update_nhc(gyro, f_v.y.abs(), rough_var, scale_r, 13.82);
+                self.eskf.update_nhc(gyro, f_v, rough_var, scale_r, 13.82);
             }
         }
 
