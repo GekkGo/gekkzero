@@ -188,6 +188,7 @@ version = "0.2.0"
 dependencies = [
  "gekkzero-anti-spoof",
  "gekkzero-core",
+ "gekkzero-graph",
  "libm",
 ]
 
@@ -202,6 +203,8 @@ dependencies = [
 name = "gekkzero-graphc"
 version = "0.2.0"
 dependencies = [
+ "gekkzero-core",
+ "gekkzero-fusion",
  "gekkzero-graph",
  "libm",
 ]

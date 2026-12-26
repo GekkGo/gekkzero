@@ -16,6 +16,10 @@ use gekkzero_core::types::{
     MountMode, NavMode, PositionSolution, RawGnssSummary, SensorEvent, SpeedSample, ThermalState,
     context_flags, fault_reasons, observability,
 };
+use gekkzero_graph::{
+    GraphMatcher, MAX_S2_LEVEL, MIN_S2_LEVEL, MatchEstimate, TileHeaderV2, TileView,
+    lat_lon_to_s2_hilbert,
+};
 
 use crate::align::HeadingAligner;
 use crate::baro::BaroTracker;
@@ -142,6 +146,9 @@ pub struct GekkZeroEngine {
     pub thermal_spline: ThermalBiasSpline,
     pub motion_cue: MotionCueDetector,
     pub rest: RestDetector,
+    pub map_matcher: GraphMatcher,
+    last_map_match: Option<MatchEstimate>,
+    last_map_match_ns: u64,
     origin: Option<EnuOrigin>,
     /// Epoch of the filter state: the last IMU sample, or the end of a bridged gap.
     state_ns: u64,
@@ -208,6 +215,9 @@ impl GekkZeroEngine {
             thermal_spline: ThermalBiasSpline::new(),
             motion_cue: MotionCueDetector::new(),
             rest: RestDetector::new(),
+            map_matcher: GraphMatcher::new(),
+            last_map_match: None,
+            last_map_match_ns: 0,
             origin: None,
             state_ns: 0,
             last_advance_ns: 0,
@@ -1347,6 +1357,9 @@ impl GekkZeroEngine {
         self.refuted_since_ns = None;
         self.restart_history();
         self.track = AccusedTrack::new();
+        self.map_matcher.reset();
+        self.last_map_match = None;
+        self.last_map_match_ns = 0;
         self.use_course();
         self.anchor_baro(epoch_ns);
         self.sync_shadows();
@@ -1547,6 +1560,151 @@ impl GekkZeroEngine {
 
     pub fn last_solution(&self) -> &PositionSolution {
         &self.last_solution
+    }
+
+    pub fn last_map_match(&self) -> Option<MatchEstimate> {
+        self.last_map_match
+    }
+
+    /// Run Tier 3 HMM road-graph matching against a parsed `.ggtile` v2 tile without mutating
+    /// the filter state. Returns `None` until the filter is initialized with a known heading.
+    pub fn update_map_match_tile(&mut self, tile: &TileView<'_>) -> Option<MatchEstimate> {
+        if !self.eskf.initialized || !self.eskf.heading_known {
+            return None;
+        }
+        let origin = self.origin?;
+        let dt_s = if self.last_map_match_ns == 0 {
+            1.0
+        } else {
+            self.state_ns.saturating_sub(self.last_map_match_ns) as f64 * 1e-9
+        };
+        if dt_s <= 0.0 {
+            return self.last_map_match;
+        }
+        self.last_map_match_ns = self.state_ns;
+
+        let tile_origin = EnuOrigin::new(
+            tile.origin_lat_e7 as f64 * 1e-7,
+            tile.origin_lon_e7 as f64 * 1e-7,
+            tile.base_z_dm as f64 * 0.1,
+        );
+        let (lat, lon, alt) = origin.enu_to_lla(self.eskf.p);
+        let p_tile = tile_origin.lla_to_enu(lat, lon, alt);
+        let (yaw, _) = self.heading();
+        let v_veh = self
+            .eskf
+            .q_vp
+            .mul(self.eskf.q_np.conj())
+            .to_mat3()
+            .mul_vec(self.eskf.v);
+        let omega_up = self
+            .eskf
+            .q_np
+            .to_mat3()
+            .mul_vec(self.last_gyro - self.eskf.b_g)
+            .z;
+        let sigma_xy_m = self.eskf.hpl_m(1.0);
+        let sigma_z_m = self.eskf.vpl_m(1.0);
+        let is_tunnel_dr = matches!(
+            self.fsm.state,
+            IntegrityState::JammedDenied
+                | IntegrityState::SuspectSpoof
+                | IntegrityState::ConfirmedSpoof
+        );
+        let est = self.map_matcher.step(
+            tile,
+            p_tile.x,
+            p_tile.y,
+            p_tile.z,
+            yaw,
+            v_veh.x,
+            omega_up,
+            dt_s,
+            sigma_xy_m,
+            sigma_z_m,
+            is_tunnel_dr,
+        );
+        self.last_map_match = est;
+        est
+    }
+
+    /// Look up the current vehicle S2 cell (L15 → L13) in a raw `.ggtile` v2 archive and run
+    /// [`GekkZeroEngine::update_map_match_tile`]. Zero allocation.
+    pub fn update_map_match_archive(&mut self, archive: &[u8]) -> Option<MatchEstimate> {
+        let origin = self.origin?;
+        let header = TileHeaderV2::decode(archive)?;
+        let (lat, lon, _) = origin.enu_to_lla(self.eskf.p);
+        for level in (MIN_S2_LEVEL..=MAX_S2_LEVEL).rev() {
+            let Some(cell_id) = lat_lon_to_s2_hilbert(lat, lon, level) else {
+                continue;
+            };
+            if let Some(slice) = header.lookup_tile_slice(archive, cell_id) {
+                let tile = TileView::parse(slice)?;
+                return self.update_map_match_tile(&tile);
+            }
+        }
+        None
+    }
+
+    /// Update Tier 3 map matching and, when `cfg.has_map_graph` is enabled during a GNSS outage
+    /// (`JammedDenied`), gently constrain cross-track and vertical drift to an unambiguous road.
+    pub fn apply_map_match_tile(&mut self, tile: &TileView<'_>) -> Option<MatchEstimate> {
+        let est = self.update_map_match_tile(tile)?;
+        if self.cfg.has_map_graph
+            && self.fsm.state == IntegrityState::JammedDenied
+            && !est.is_fork_ambiguous
+            && est.cross_track_m.abs() <= self.map_matcher.off_graph_gate_m
+        {
+            let origin = self.origin?;
+            let tile_origin = EnuOrigin::new(
+                tile.origin_lat_e7 as f64 * 1e-7,
+                tile.origin_lon_e7 as f64 * 1e-7,
+                tile.base_z_dm as f64 * 0.1,
+            );
+            let (lat, lon, alt) =
+                tile_origin.enu_to_lla(Vec3::new(est.pos_m[0], est.pos_m[1], est.pos_m[2]));
+            let meas_enu = origin.lla_to_enu(lat, lon, alt);
+            // Loose along-track variance (25 m 1σ) lets IMU/wheel speed own forward progress,
+            // while tighter cross-track (4.5 m 1σ) and deck height (3 m 1σ) bound lateral/Z drift.
+            let c = libm::cos(est.yaw_enu_rad);
+            let s = libm::sin(est.yaw_enu_rad);
+            let var_along = 25.0 * 25.0;
+            let var_cross = 4.5 * 4.5;
+            let var_z = 3.0 * 3.0;
+            let r_map = Mat3([
+                [
+                    c * c * var_along + s * s * var_cross,
+                    c * s * (var_along - var_cross),
+                    0.0,
+                ],
+                [
+                    c * s * (var_along - var_cross),
+                    s * s * var_along + c * c * var_cross,
+                    0.0,
+                ],
+                [0.0, 0.0, var_z],
+            ]);
+            self.eskf
+                .update_gnss_pos(meas_enu, r_map, chi2_threshold(3, Chi2Alpha::P1e3));
+        }
+        Some(est)
+    }
+
+    /// Archive-lookup convenience wrapper around [`GekkZeroEngine::apply_map_match_tile`].
+    pub fn apply_map_match_archive(&mut self, archive: &[u8]) -> Option<MatchEstimate> {
+        let origin = self.origin?;
+        let header = TileHeaderV2::decode(archive)?;
+        let (lat, lon, _) = origin.enu_to_lla(self.eskf.p);
+        for level in (MIN_S2_LEVEL..=MAX_S2_LEVEL).rev() {
+            let Some(cell_id) = lat_lon_to_s2_hilbert(lat, lon, level) else {
+                continue;
+            };
+            if let Some(slice) = header.lookup_tile_slice(archive, cell_id) {
+                let tile = TileView::parse(slice)?;
+                return self.apply_map_match_tile(&tile);
+            }
+        }
+        None
     }
 }
 
