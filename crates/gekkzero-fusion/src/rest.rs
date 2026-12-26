@@ -130,6 +130,11 @@ impl RestDetector {
         self.since_ns.is_some()
     }
 
+    /// For how long (s) the phone has felt no motion, whatever the filter makes of it.
+    pub fn steady_s(&self) -> f64 {
+        self.steady_s
+    }
+
     /// Resting, and not about to pull away.
     pub fn is_still(&self) -> bool {
         self.is_resting() && self.gain.norm() < PAUSE_GAIN

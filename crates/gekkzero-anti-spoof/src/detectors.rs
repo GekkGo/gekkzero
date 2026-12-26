@@ -113,6 +113,8 @@ pub struct DetectorEvidence {
     pub rf_clean: bool,
     pub clock_clean: bool,
     pub osnma_verified: bool,
+    /// Nothing contradicts this fix, but it goes on with an accused track or has just jumped.
+    pub unresolved: bool,
     pub fault_reasons: u64,
     pub spoof_score: f32,
     pub log_odds: f64,

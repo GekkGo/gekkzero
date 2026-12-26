@@ -2,7 +2,8 @@
 //! thermal spline, mount classifier, jitter buffer, and Layers 0–6 anti-spoof Trust FSM.
 
 use gekkzero_anti_spoof::{
-    AntiSpoofConfig, DetectorEvidence, LayerState, RecoveryConfig, TrustFsm,
+    AccusedTrack, AntiSpoofConfig, DetectorEvidence, LayerState, RecoveryConfig, TrackPoint,
+    TrustFsm,
 };
 use gekkzero_core::eskf::{EskfConfig, FejEskf, ShadowPropagator, max_horizontal_std};
 use gekkzero_core::integrity::Chi2Alpha;
@@ -13,7 +14,7 @@ use gekkzero_core::math::{
 use gekkzero_core::types::{
     BaroSample, CapabilityTier, CoarseAnchor, GnssFix, ImuSample, IntegrityState, MagSample,
     MountMode, NavMode, PositionSolution, RawGnssSummary, SensorEvent, SpeedSample, ThermalState,
-    context_flags, observability,
+    context_flags, fault_reasons, observability,
 };
 
 use crate::align::HeadingAligner;
@@ -72,6 +73,10 @@ const UNKNOWN_SPEED_ACC_MPS: f32 = 2.0;
 
 /// Climbs by GNSS and by barometer are compared over one to two such intervals.
 const HEIGHT_PAIR_NS: u64 = 60_000_000_000;
+/// What speaks against the velocity of a signal.
+const VELOCITY_REASONS: u64 = fault_reasons::NIS_VEL_GATE
+    | fault_reasons::SHADOW_CUSUM_RAMP
+    | fault_reasons::ZUPT_GNSS_CONFLICT;
 /// Relative error (1σ) of a climb by barometer when the outside temperature is a guess.
 const BARO_SCALE_ERROR: f64 = 0.05;
 /// The height of GNSS stays wrong for minutes, and by more than receivers admit.
@@ -175,6 +180,7 @@ pub struct GekkZeroEngine {
     height_pairs: Option<[HeightPair; 2]>,
     last_constraint_ns: u64,
     pending_raw_ev: Option<(u64, DetectorEvidence)>,
+    track: AccusedTrack,
     pending_continuity_break: bool,
     recovery_prev_pair: Option<(u64, Vec3, Vec3)>, // (mono_ns, meas_enu, eskf_p_post_vel)
     recovery_start_meas: Option<Vec3>,
@@ -227,6 +233,7 @@ impl GekkZeroEngine {
             height_pairs: None,
             last_constraint_ns: 0,
             pending_raw_ev: None,
+            track: AccusedTrack::new(),
             pending_continuity_break: false,
             recovery_prev_pair: None,
             recovery_start_meas: None,
@@ -353,6 +360,7 @@ impl GekkZeroEngine {
         let accum = rot.mul_vec(Vec3::new(x, y, 0.0));
         self.recovery_accum_ins_xy = [accum.x, accum.y];
         self.anti_spoof.change_frame(convert);
+        self.track.change_frame(convert);
         self.eskf.change_frame(convert(p), rot);
         self.shadow.change_frame(rot);
         self.next_shadow.change_frame(rot);
@@ -562,6 +570,7 @@ impl GekkZeroEngine {
     /// The motion so far cannot be compared with what follows.
     fn restart_history(&mut self) {
         self.history = MotionHistory::new(self.state_ns);
+        self.track.forget_motion();
         self.aligner = HeadingAligner::new();
         self.last_fix = None;
         self.last_velocity = None;
@@ -1130,6 +1139,15 @@ impl GekkZeroEngine {
             &mut ev,
         );
         self.last_spoof_score = ev.spoof_score;
+        // With a true velocity dead reckoning stays exact enough to refuse a false position by itself.
+        let accusations = if g.has_velocity {
+            VELOCITY_REASONS
+        } else {
+            fault_reasons::NIS_POS_GATE
+        };
+        let contradicted = ev.fault_reasons & accusations != 0;
+        let point = self.track_point(g, fix_enu, vel_enu, r_pos, r_vel);
+        ev.unresolved = self.track.follow(point, contradicted);
 
         let action = self.fsm.on_gnss_evidence(epoch_ns, &ev);
         if action.accept_gnss_pos {
@@ -1230,6 +1248,34 @@ impl GekkZeroEngine {
         self.last_solution = self.build_solution(epoch_ns, continuity_break);
     }
 
+    /// The fix as part of its track. `vel_enu` is its velocity at the filter's epoch.
+    fn track_point(
+        &self,
+        g: &GnssFix,
+        fix_enu: Vec3,
+        vel_enu: Vec3,
+        r_pos: Mat3,
+        r_vel: Mat3,
+    ) -> TrackPoint {
+        let velocity = if g.has_velocity { vel_enu } else { self.eskf.v };
+        let way_since = |mono_ns| self.history.since(mono_ns, velocity).0;
+        TrackPoint {
+            mono_ns: g.mono_ns,
+            pos: fix_enu,
+            pos_std: libm::sqrt(r_pos.0[0][0]),
+            way: self.track.last_fix_ns().map_or(Vec3::ZERO, |last_ns| {
+                way_since(last_ns) - way_since(g.mono_ns)
+            }),
+            drift: (g.has_velocity && self.eskf.heading_known)
+                .then(|| vel_enu - self.history.now().velocity),
+            drift_std: libm::sqrt(0.5 * (r_vel.0[0][0] + r_vel.0[1][1])),
+            speed: g
+                .has_velocity
+                .then(|| f64::from(libm::hypotf(g.vel_enu_mps[0], g.vel_enu_mps[1]))),
+            steady_s: self.rest.steady_s(),
+        }
+    }
+
     /// Start dead reckoning at a fix, with nothing else known.
     fn start_at(&mut self, g: &GnssFix, epoch_ns: u64) {
         let origin = EnuOrigin::new(g.lat_deg, g.lon_deg, g.alt_ellipsoid_m);
@@ -1279,6 +1325,7 @@ impl GekkZeroEngine {
         self.trusted_ns = 0;
         self.refuted_since_ns = None;
         self.restart_history();
+        self.track = AccusedTrack::new();
         self.use_course();
         self.anchor_baro(epoch_ns);
         self.sync_shadows();
@@ -1530,7 +1577,6 @@ fn with_known_accuracies(mut g: GnssFix) -> GnssFix {
 mod tests {
     use super::*;
     use gekkzero_core::rng::ChaCha8Rng;
-    use gekkzero_core::types::fault_reasons;
 
     fn clean_raw(mono_ns: u64, agc: f32, cn0: f32, mad: f32) -> RawGnssSummary {
         RawGnssSummary {
@@ -2390,6 +2436,15 @@ mod tests {
             }
         }
 
+        /// Second `s` on a winding road, while the signal runs ahead at `spoofed_speed`.
+        fn be_pulled(&mut self, s: usize) -> IntegrityState {
+            let (accel, turn_rate) = [(-1.5, 0.0), (0.0, 0.2), (1.5, 0.0), (0.0, 0.0)][s / 7 % 4];
+            self.turn_rate = turn_rate;
+            self.drive(1.0, accel, |_| {});
+            self.position_error = self.position_error + self.velocity(self.spoofed_speed);
+            self.eng.last_solution().integrity
+        }
+
         fn speed_error(&self, sol: &PositionSolution) -> f64 {
             f64::from(sol.vel_enu_mps[0]) - self.speed
         }
@@ -2521,6 +2576,65 @@ mod tests {
             });
             assert!(noticed, "{wait}");
         }
+    }
+
+    /// After a minute dead reckoning is too uncertain to contradict a slow pull, but that does not
+    /// make the signal true.
+    #[test]
+    fn a_confirmed_accusation_lasts_as_long_as_the_track() {
+        for pull in [4.0, 5.0, 6.0] {
+            let mut trip = Trip::new(15.0);
+            let mut confirmed_s = 0;
+            for s in 0..660 {
+                if s == 60 {
+                    trip.spoofed_speed = pull;
+                }
+                let confirmed = trip.be_pulled(s) == IntegrityState::ConfirmedSpoof;
+                assert!(confirmed || confirmed_s == 0, "{pull}: {confirmed_s}");
+                confirmed_s += u32::from(confirmed);
+            }
+            assert!(confirmed_s > 580, "{pull}: {confirmed_s}");
+            trip.spoofed_speed = 0.0;
+            trip.position_error = Vec3::ZERO;
+            trip.drive(40.0, 0.0, |_| {});
+            assert_nominal(trip.eng.last_solution());
+        }
+    }
+
+    /// Dead reckoning goes on with the velocity, and so stays exact enough to refuse the position.
+    #[test]
+    fn a_false_position_does_not_discredit_a_true_velocity() {
+        let mut trip = Trip::new(15.0);
+        trip.drive(60.0, 0.0, |_| {});
+        trip.position_error = Vec3::new(0.0, 150.0, 0.0);
+        for s in 0..300 {
+            trip.drive(1.0, 0.0, |_| {});
+            let sol = trip.eng.last_solution();
+            assert_ne!(sol.integrity, IntegrityState::Nominal, "{s}");
+            assert!(sol.hpl_m < 250.0, "{s}: {sol:?}");
+            assert!(trip.horizontal_error() < 30.0, "{s}: {sol:?}");
+        }
+    }
+
+    /// The receiver was wrong about its velocity for a while. A pull would go on at the stop.
+    #[test]
+    fn a_wrongly_accused_signal_is_cleared_at_the_next_stop() {
+        let mut trip = Trip::new(15.0);
+        trip.drive(60.0, 0.0, |_| {});
+        for error in [5.0, 4.0, 3.0, 2.0, 1.0, 0.0] {
+            for step in 0..5 {
+                trip.spoofed_speed = f64::max(error - 0.2 * f64::from(step), 0.0);
+                trip.drive(1.0, 0.0, |_| {});
+            }
+        }
+        trip.drive(60.0, 0.0, |_| {});
+        let state = trip.eng.last_solution().integrity;
+        assert_eq!(state, IntegrityState::ConfirmedSpoof);
+        trip.drive(10.0, -1.5, |_| {});
+        trip.drive(10.0, 0.0, |_| {});
+        trip.drive(10.0, 1.5, |_| {});
+        trip.drive(30.0, 0.0, |_| {});
+        assert_nominal(trip.eng.last_solution());
     }
 
     /// Wrong headings used to end in an accusation for good, with a car at 1000 m/s.

@@ -241,7 +241,8 @@ impl TrustFsm {
                 }
             }
             IntegrityState::ConfirmedSpoof => {
-                if n_layers == 0 && !ev.jamming_detected && !ev.multipath_detected {
+                if n_layers == 0 && !ev.jamming_detected && !ev.multipath_detected && !ev.unresolved
+                {
                     if self.clear_streak.grow(mono_ns) >= 3 {
                         self.state = IntegrityState::RecoveryAcquisition;
                         self.from_spoof_recovery = true;

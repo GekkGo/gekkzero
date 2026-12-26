@@ -304,7 +304,7 @@ stateDiagram-v2
     SuspectSpoof --> RecoveryAcquisition : 4 clean epochs in a row, or restart
     SuspectSpoof --> JammedDenied : Outage > 2s or RF jam
 
-    ConfirmedSpoof --> RecoveryAcquisition : 3 clean epochs in a row (no jam/MP), or restart
+    ConfirmedSpoof --> RecoveryAcquisition : 3 clean epochs in a row (no jam/MP) off the accused track, or restart
 
     RecoveryAcquisition --> Nominal : Dwell met & !multipath (re-anchor)
     RecoveryAcquisition --> SuspectSpoof : Non-spoof & n_layers >= 1
@@ -317,6 +317,7 @@ stateDiagram-v2
 - **Epochs** count at most once per `0.8 s`, so a 10 Hz receiver neither accuses nor clears sooner than a 1 Hz one.
 - **Decisive layers** are 0, 3, 4 and 5. Radio (1) or ranges (2) alone raise `SuspectSpoof`, but only both together confirm it.
 - **Hard vetoes** (mock flag, `OSNMA` failure, UTC jump, teleport) lead to `ConfirmedSpoof` at once, from every state.
+- **An accusation sticks to the track:** within a minute the uncertainty of dead reckoning covers a slow drift, and nothing contradicts a false signal any more. So once the velocity of a signal has been contradicted, `ConfirmedSpoof` counts clean epochs only after the signal has jumped or changed its speed without the phone feeling it, as at the end of a deception, after it has stopped together with the car, or after `30 min` without another contradiction.
 - **Restart:** sometimes dead reckoning is the one that is wrong. While fixes are rejected, the engine keeps comparing the motion they describe with the motion the phone feels. If that shows for `10 s` that its own heading is wrong, or if dead reckoning claims more than `100 m/s` on the ground, it starts afresh at the next fix. It reports `continuity_break`, a position uncertainty of 1 km (1σ) and `RecoveryAcquisition`, and the signal has to serve the full dwell before it is trusted.
 - **Patience proves nothing**, because a false signal may last for hours. Only a track that itself had been trusted for less than `30 s` gives way after `300 s` of rejected fixes, and `hpl_is_overbound` then stays `false` until an `OSNMA` pass.
 
@@ -559,8 +560,8 @@ Reproduce locally with `cargo run --release -p gekkzero-cli -- bench --verify-de
 | `clean_highway` | **0.93** | 2.41 | — | — | **0** | `-/-` | 34.3 |
 | `dubai_marina_multipath` | **1.36** | 2.71 | — | — | **0** | `-/M` | 33.1 |
 | `shindagha_tunnel_60s` *(graph-free)* | 8.39 | 15.17 | 13.9 | — | **0** | `J/-` | 26.8 |
-| `spoof_teleport_5km` | 5.88 | 16.07 | — | **1.0** | **0** | `-/-` | 27.3 |
-| `spoof_frog_boil_2mps` *(3.5 m/s ramp)* | 5.12 | 14.56 | — | **1.0** | **0** | `-/-` | 28.4 |
+| `spoof_teleport_5km` | 6.21 | 16.65 | — | **1.0** | **0** | `-/-` | 27.3 |
+| `spoof_frog_boil_2mps` *(3.5 m/s ramp)* | 5.38 | 15.27 | — | **1.0** | **0** | `-/-` | 28.4 |
 | `broadband_jammer` | 4.59 | 12.46 | — | — | **0** | `J/-` | 27.9 |
 | `urban_stop_and_go` | **0.80** | 3.27 | — | — | **0** | `-/-` | 36.3 |
 | `urban_portrait_mount` *(tilted phone)* | **0.80** | 3.26 | — | — | **0** | `-/-` | 36.7 |

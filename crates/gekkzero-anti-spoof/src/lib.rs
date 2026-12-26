@@ -6,6 +6,8 @@
 
 pub mod detectors;
 pub mod fsm;
+pub mod track;
 
 pub use detectors::{AntiSpoofConfig, DetectorEvidence, LayerState, RfRegion, classify_rf_2d};
 pub use fsm::{RecoveryConfig, TrustAction, TrustFsm};
+pub use track::{AccusedTrack, TrackPoint};
