@@ -67,6 +67,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The benchmark counts false alarms in every scenario, and its jammer scenario no longer simulates a stopped receiver clock.
 - `record-mcap` never overwrites the log that it reads, and reports a full disk as such.
 - Map matching no longer depends on the call rate and recovers from a wrong road, a U-turn or a lasting position bias.
+- Map matching keeps a newly recovered road when all 16 hypothesis slots are occupied, replacing the weakest hypothesis instead of silently dropping the road.
 - S2 cells on cube edges match Google's S2, and road heights are exact for any base height.
 - Demo: scrubbing or injecting no longer rewrites past seconds, the HPL ring is to scale, the page fits phones, and it says why the engine cannot run.
 - `demo/build.sh` works with `CARGO_TARGET_DIR` set.
