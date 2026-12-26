@@ -30,7 +30,7 @@ jobs:
       - name: Build WASM demo bundle
         run: ./demo/build.sh
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: demo
       - name: Deploy to GitHub Pages
