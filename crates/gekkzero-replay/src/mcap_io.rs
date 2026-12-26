@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use gekkzero_core::types::SensorEvent;
 use mcap::sans_io::{LinearReaderOptions, MessageReadEvent, MessageReader};
-use mcap::{Channel, Message, Schema, Writer};
+use mcap::{Channel, McapError, Message, Schema, Writer};
 
 use crate::wire;
 
@@ -29,7 +29,7 @@ pub fn write_scenario_mcap(path: &Path, sc: &crate::scenarios::Scenario) -> Resu
 /// reacts to late samples, and a sorted trace would hide that. `name` says what the trace shows.
 pub fn write_events_mcap(path: &Path, events: &[SensorEvent], name: &str) -> Result<usize, String> {
     let file = File::create(path).map_err(|e| e.to_string())?;
-    let mut writer = Writer::new(BufWriter::new(file)).map_err(|e| e.to_string())?;
+    let mut writer = Writer::new(BufWriter::new(file)).map_err(write_error)?;
 
     let schema = Arc::new(Schema {
         id: 1,
@@ -62,11 +62,19 @@ pub fn write_events_mcap(path: &Path, events: &[SensorEvent], name: &str) -> Res
             publish_time: ev.mono_ns(),
             data: payload.into(),
         };
-        writer.write(&msg).map_err(|e| e.to_string())?;
+        writer.write(&msg).map_err(write_error)?;
         written += 1;
     }
-    writer.finish().map_err(|e| e.to_string())?;
+    writer.finish().map_err(write_error)?;
     Ok(written)
+}
+
+fn write_error(e: McapError) -> String {
+    match e {
+        // Its own text does not say that the disk is full.
+        McapError::Io(e) => e.to_string(),
+        e => e.to_string(),
+    }
 }
 
 pub fn read_scenario_mcap(path: &Path) -> Result<Vec<SensorEvent>, String> {
@@ -115,9 +123,14 @@ pub fn read_events_jsonl(path: &Path) -> Result<Vec<SensorEvent>, String> {
     let mut out = Vec::new();
     for (i, line) in BufReader::new(file).lines().enumerate() {
         let line = line.map_err(|e| format!("line {}: {e}", i + 1))?;
+        // Some Windows editors put a byte-order mark in front of the text.
+        let line = line.strip_prefix('\u{feff}').unwrap_or(&line);
         if !line.trim().is_empty() {
-            let ev =
-                wire::from_json(line.as_bytes()).map_err(|e| format!("line {}: {e}", i + 1))?;
+            let ev = wire::from_json(line.as_bytes()).map_err(|e| {
+                // The parser sees one line at a time and would call each of them line 1.
+                let reason = e.to_string().replace(" at line 1 column ", " at column ");
+                format!("line {}: {reason}", i + 1)
+            })?;
             out.push(ev);
         }
     }

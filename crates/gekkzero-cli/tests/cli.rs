@@ -56,8 +56,11 @@ fn wrong_usage_exits_with_2_and_says_what_is_wrong() {
 fn unusable_files_exit_with_1() {
     let not_a_trace = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not.mcap");
     std::fs::write(not_a_trace, "this is not a trace").unwrap();
+    let empty = Path::new(env!("CARGO_TARGET_TMPDIR")).join("empty.jsonl");
+    std::fs::write(empty, "\n").unwrap();
     for args in [
-        &["inspect-mcap", "missing.mcap"][..],
+        &["record-mcap", "--events", "empty.jsonl"][..],
+        &["inspect-mcap", "missing.mcap"],
         &["inspect-mcap", "not.mcap"],
         &["replay", "missing.mcap"],
         &["record-mcap", "--events", "missing.jsonl"],
@@ -67,6 +70,31 @@ fn unusable_files_exit_with_1() {
         assert_eq!((code, out.as_str()), (Some(1), ""), "{args:?}");
         assert!(err.starts_with("error: cannot "), "{args:?}: {err}");
     }
+}
+
+#[test]
+fn the_log_is_never_overwritten_by_its_own_trace() {
+    let line = r#"{"Speed":{"mono_ns":1,"speed_mps":1,"std_mps":1}}"#;
+    // Named like a trace, so the default output has the same name.
+    let log = Path::new(env!("CARGO_TARGET_TMPDIR")).join("log.mcap");
+    std::fs::write(&log, line).unwrap();
+    for args in [
+        &["record-mcap", "--events", "log.mcap"][..],
+        &["record-mcap", "--events", "log.mcap", "--out", "./log.mcap"],
+    ] {
+        let (code, _, err) = run(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(err.contains("choose another --out"), "{err}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), line);
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_full_disk_is_named_as_the_reason() {
+    let (code, _, err) = run(&["record-mcap", "--out", "/dev/full"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("No space left"), "{err}");
 }
 
 #[test]

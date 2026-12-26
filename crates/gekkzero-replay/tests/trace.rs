@@ -75,6 +75,15 @@ fn a_bad_line_is_reported_with_its_number() {
     std::fs::write(&path, format!("{good}\n\n{good}\n{{\"Speed\":{{}}}}\n")).unwrap();
     let error = read_events_jsonl(&path).unwrap_err();
     assert!(error.starts_with("line 4: missing field"), "{error}");
+    assert!(error.ends_with(" at column 11"), "{error}");
+}
+
+#[test]
+fn json_lines_from_windows_are_read() {
+    let path = temp_file("windows.jsonl");
+    let line = r#"{"Speed":{"mono_ns":1,"speed_mps":1,"std_mps":1}}"#;
+    std::fs::write(&path, format!("\u{feff}{line}\r\n\r\n{line}\r\n")).unwrap();
+    assert_eq!(read_events_jsonl(&path).unwrap().len(), 2);
 }
 
 #[test]

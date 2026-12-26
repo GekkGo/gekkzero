@@ -230,6 +230,9 @@ fn record(args: &Args, out: &mut impl Write) -> Result<(), Error> {
             ));
         }
         let events = read_events_jsonl(Path::new(file)).map_err(|e| cannot_read(file, &e))?;
+        if events.is_empty() {
+            return Err(cannot_read(file, "it contains no sensor events"));
+        }
         (events, file, PathBuf::from(file).with_extension("mcap"))
     } else {
         let name = args.get("--scenario");
@@ -248,10 +251,20 @@ fn record(args: &Args, out: &mut impl Write) -> Result<(), Error> {
         (events, kind.name(), default_out.into())
     };
     let path = args.get("--out").map_or(default_out, PathBuf::from);
+    if args.get("--events").is_some_and(|f| is_same_file(f, &path)) {
+        return Err(Error::Failed(format!(
+            "cannot write {}: it is the file with the events, choose another --out",
+            path.display()
+        )));
+    }
     let n = write_events_mcap(&path, &events, name)
         .map_err(|e| Error::Failed(format!("cannot write {}: {e}", path.display())))?;
     writeln!(out, "Wrote {n} MCAP events to {}", path.display())?;
     Ok(())
+}
+
+fn is_same_file(a: &str, b: &Path) -> bool {
+    matches!((Path::new(a).canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 fn cannot_read(file: &str, reason: &str) -> Error {
