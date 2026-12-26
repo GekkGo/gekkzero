@@ -145,6 +145,8 @@ pub struct FejEskf {
     /// Without a known heading `q_np` is only level, and the accelerometer cannot tell which way
     /// the car gains speed.
     pub heading_known: bool,
+    /// Seconds since something other than the noise densities last set the uncertainty of the tilt.
+    tilt_age_s: f64,
     /// Without a known mounting `q_vp` is meaningless and nothing may use the car's axes.
     pub mount_known: bool,
     /// Optional out-of-state die-temp compensation added directly to biases.
@@ -178,6 +180,7 @@ impl FejEskf {
             has_prev_imu: false,
             initialized: false,
             heading_known: false,
+            tilt_age_s: 0.0,
             mount_known: false,
             tco_ba: Vec3::ZERO,
             tco_bg: Vec3::ZERO,
@@ -215,6 +218,7 @@ impl FejEskf {
         self.has_prev_imu = false;
         self.initialized = true;
         self.heading_known = true;
+        self.tilt_age_s = 0.0;
         self.mount_known = true;
         self.reset_default_cov();
     }
@@ -272,6 +276,7 @@ impl FejEskf {
             }
         }
         self.symmetrize_cov();
+        self.tilt_age_s = 0.0;
         if self.phone_yaw_std() > MAX_HEADING_STD {
             self.forget_heading();
         }
@@ -302,6 +307,7 @@ impl FejEskf {
         self.fej_v = self.v;
         self.fej_p = self.p;
         self.heading_known = true;
+        self.tilt_age_s = 0.0;
         // An acceleration `a` and a yaw `ψ` belong to the rotation `(-a_n/g, a_e/g, ψ)` in ENU.
         let r = self.q_np.to_mat3();
         let per_g = 1.0 / G_STD;
@@ -366,7 +372,9 @@ impl FejEskf {
             [0.0, accel_var, 0.0],
             [0.0, 0.0, course_std * course_std],
         ]);
+        let tilt_age_s = self.tilt_age_s;
         self.align_heading(error, [0.0; 2], cov);
+        self.tilt_age_s = tilt_age_s;
     }
 
     pub fn vehicle_yaw(&self) -> f64 {
@@ -534,6 +542,7 @@ impl FejEskf {
             self.prev_dt = 0.01;
             return Vec3::ZERO;
         }
+        self.tilt_age_s += dt;
         let f_hat = accel_m - self.b_a - self.tco_ba;
         let omega_hat = gyro_m - self.b_g - self.tco_bg;
         let omega_prev = if self.has_prev_imu {
@@ -1196,8 +1205,11 @@ pub fn max_horizontal_std(cov_enu: &Mat3) -> f64 {
 /// States a velocity propagated from the IMU alone depends on: velocity, attitude, both biases.
 const INS_DIM: usize = IDX_BP - IDX_V;
 /// The filter's noise densities are 20-60 times those of a phone's datasheet. In simulated drives
-/// that made its tilt and bias uncertainty 4-5 times the real error; keep half of that margin.
+/// that made its tilt and bias uncertainty 4-5 times the real error; keep a margin of two. Only what
+/// it starts with is real, and wears off within seconds.
 const TILT_STD_SCALE: f64 = 0.4;
+const FRESH_TILT_STD_SCALE: f64 = 2.5;
+const SETTLING_S: f64 = 3.0;
 
 /// Bounded frozen-bias shadow propagator (`L ≤ 15 s`, RFC-0001 §5.2 M3).
 /// Prevents slow carry-off spoof ramps from silently poisoning the live ESKF's biases.
@@ -1213,7 +1225,9 @@ pub struct ShadowPropagator {
     b_a: Vec3,
     b_g: Vec3,
     lat_deg: f64,
-    /// Acceleration uncertainty that the filter's tilt and biases caused at the last sync.
+    /// By how much to scale the filter's uncertainty of tilt and biases, and the acceleration error
+    /// that they then caused at the last sync.
+    tilt_scale: f64,
     accel_std: f64,
     /// Covariance and attitude at the last sync, and what the error has gone through since.
     cov0: [[f64; INS_DIM]; INS_DIM],
@@ -1236,6 +1250,7 @@ impl ShadowPropagator {
             b_a: Vec3::ZERO,
             b_g: Vec3::ZERO,
             lat_deg: 25.2,
+            tilt_scale: 1.0,
             accel_std: 0.0,
             cov0: [[0.0; INS_DIM]; INS_DIM],
             r0: Mat3::IDENTITY,
@@ -1246,6 +1261,7 @@ impl ShadowPropagator {
     }
 
     pub fn sync_from(&mut self, eskf: &FejEskf) {
+        let tilt_scale = Self::tilt_scale(eskf);
         *self = Self {
             active: true,
             v: eskf.v,
@@ -1254,12 +1270,23 @@ impl ShadowPropagator {
             b_a: eskf.b_a + eskf.tco_ba,
             b_g: eskf.b_g + eskf.tco_bg,
             lat_deg: eskf.cfg.lat_deg,
-            accel_std: eskf.accel_std_mps2(),
+            tilt_scale,
+            accel_std: tilt_scale * eskf.accel_std_mps2(),
             r0: eskf.q_np.to_mat3(),
             ..Self::new(self.max_window_s)
         };
         for (i, row) in self.cov0.iter_mut().enumerate() {
             row.copy_from_slice(&eskf.cov[IDX_V + i][IDX_V..IDX_BP]);
+        }
+    }
+
+    fn tilt_scale(eskf: &FejEskf) -> f64 {
+        if eskf.heading_known {
+            let unsettled = libm::exp(-eskf.tilt_age_s / SETTLING_S);
+            TILT_STD_SCALE + (FRESH_TILT_STD_SCALE - TILT_STD_SCALE) * unsettled
+        } else {
+            // A steady gentle acceleration has passed for a tilt.
+            1.0
         }
     }
 
@@ -1297,20 +1324,19 @@ impl ShadowPropagator {
 
     /// Whether the filter has meanwhile learned so much that a fresh start pays.
     pub fn is_outclassed_by(&self, eskf: &FejEskf) -> bool {
-        eskf.accel_std_mps2() < 0.7 * self.accel_std || eskf.heading_known != self.heading_known
+        Self::tilt_scale(eskf) * eskf.accel_std_mps2() < 0.7 * self.accel_std
+            || eskf.heading_known != self.heading_known
     }
 
     /// 1σ of the east and north velocity.
     pub fn velocity_std_mps(&self) -> [f64; 2] {
         // Not in the covariance: vibration, and flex of car body and phone holder.
         let mut unmodelled = 0.25 + 0.04 * self.age_s;
-        let mut scale = TILT_STD_SCALE;
+        let scale = self.tilt_scale;
         if !self.heading_known {
             // The car gained this speed, but nobody knows in which direction.
             let gained = libm::hypot(self.int_f.x, self.int_f.y);
             unmodelled += 2.25 * gained * gained;
-            // A steady gentle acceleration has passed for a tilt.
-            scale = 1.0;
         }
         // The heading is another matter: it may just have been found.
         let tilt_only = Mat3([[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, 1.0]]);
@@ -1426,6 +1452,39 @@ mod tests {
         let [east, _] = eskf.level_accel(Vec3::new(0.0, 0.0, 9.7897));
         let error = (east / 9.7897 - dip).abs();
         assert!(error < 0.5 * dip, "{error} of {dip}");
+    }
+
+    /// What the search for the heading leaves open is real, unlike the filter's later caution.
+    #[test]
+    fn a_fresh_heading_gives_a_doubtful_reference() {
+        let level = Vec3::new(0.0, 0.0, 9.7897);
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        let v = Vec3::new(15.0, 0.0, 0.0);
+        eskf.initialize(Vec3::ZERO, v, Quat::IDENTITY, Quat::IDENTITY);
+        eskf.forget_heading();
+        let std = 0.3;
+        let cov = Mat3([
+            [std * std, 0.0, 0.0],
+            [0.0, std * std, 0.0],
+            [0.0, 0.0, 0.01],
+        ]);
+        eskf.align_heading(0.0, [0.0; 2], cov);
+        let mut stated = [0.0; 2];
+        for claimed in &mut stated {
+            let mut shadow = ShadowPropagator::new(12.0);
+            shadow.sync_from(&eskf);
+            for _ in 0..1_000 {
+                shadow.propagate(level, Vec3::ZERO, 0.01);
+            }
+            *claimed = shadow.velocity_std_mps()[0] / (10.0 * eskf.accel_std_mps2());
+            for _ in 0..15 {
+                for _ in 0..100 {
+                    eskf.propagate_imu(level, Vec3::ZERO, 0.01, 1.0);
+                }
+                eskf.update_gnss_vel(v, Mat3::IDENTITY.scale(0.25), 1e6);
+            }
+        }
+        assert!(stated[0] > 2.0 && stated[1] < 1.0, "{stated:?}");
     }
 
     #[test]
@@ -1596,6 +1655,7 @@ mod tests {
             shadow
         };
         eskf.cov = [[0.0; ERR_DIM]; ERR_DIM];
+        eskf.tilt_age_s = 1e3;
         let reference = drive(&eskf);
         let unmodelled = reference.velocity_std_mps();
         for i in 0..INS_DIM {

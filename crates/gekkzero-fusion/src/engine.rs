@@ -86,6 +86,9 @@ pub struct GekkZeroEngine {
     pub cfg: EngineConfig,
     pub eskf: FejEskf,
     pub shadow: ShadowPropagator,
+    /// Takes over from `shadow`. Started half a window later, so a deception that begins just before
+    /// the change still meets a reference from before.
+    next_shadow: ShadowPropagator,
     pub anti_spoof: LayerState,
     pub fsm: TrustFsm,
     pub reorder: ReorderQueue,
@@ -134,6 +137,7 @@ impl GekkZeroEngine {
             cfg,
             eskf: FejEskf::new(cfg.eskf),
             shadow: ShadowPropagator::new(cfg.shadow_max_window_s),
+            next_shadow: ShadowPropagator::new(cfg.shadow_max_window_s),
             anti_spoof: LayerState::new(cfg.anti_spoof),
             fsm: TrustFsm::new(cfg.recovery),
             reorder: ReorderQueue::new(),
@@ -284,6 +288,7 @@ impl GekkZeroEngine {
         self.anti_spoof.change_frame(convert);
         self.eskf.change_frame(convert(p), rot);
         self.shadow.change_frame(rot);
+        self.next_shadow.change_frame(rot);
         self.origin = Some(new);
         self.set_latitude(lat);
     }
@@ -377,6 +382,7 @@ impl GekkZeroEngine {
         let gained = self.eskf.propagate_imu(accel, gyro, dt, mount_rw_scale);
         self.history.advance(s.mono_ns, gained);
         self.shadow.propagate(accel, gyro, dt);
+        self.next_shadow.propagate(accel, gyro, dt);
 
         self.update_rest(s.mono_ns, dt, accel);
         let handled = handled || self.phone_turns_alone();
@@ -418,9 +424,37 @@ impl GekkZeroEngine {
             }
         }
 
-        if self.fsm.state == IntegrityState::Nominal && self.shadow.needs_refresh() {
-            self.shadow.sync_from(&self.eskf);
+        if self.fsm.state == IntegrityState::Nominal {
+            self.renew_shadows();
         }
+    }
+
+    fn sync_shadows(&mut self) {
+        self.shadow.sync_from(&self.eskf);
+        self.next_shadow = self.shadow;
+    }
+
+    /// Take a new reference from the filter every half window (RFC §5.2 M3 caps its age at 12-15 s).
+    /// Only if a suspicion builds up while the signal is poor, the old one stays for twice its time.
+    fn renew_shadows(&mut self) {
+        let window_s = self.shadow.max_window_s;
+        let hold = self.fsm.state == IntegrityState::DegradedMultipath
+            && self.is_shadow_suspicious()
+            && self.shadow.age_s < 2.0 * window_s;
+        if !self.shadow.active {
+            self.sync_shadows();
+        } else if self.next_shadow.age_s >= 0.5 * window_s && !hold {
+            self.shadow = self.next_shadow;
+            self.next_shadow.sync_from(&self.eskf);
+        }
+    }
+
+    fn is_shadow_suspicious(&self) -> bool {
+        self.anti_spoof
+            .vel_cusum_x
+            .stat()
+            .max(self.anti_spoof.vel_cusum_y.stat())
+            > 2.5
     }
 
     fn update_rest(&mut self, mono_ns: u64, dt: f64, accel: Vec3) {
@@ -935,28 +969,12 @@ impl GekkZeroEngine {
         } else {
             false
         };
-        // RFC §5.2 M3: strictly enforce shadow age cap (<= 12–15 s) during clean/canyon operation.
-        // If `vel_cusum` is already elevated inside `DegradedMultipath`, hold shadow sync up to 24 s
-        // so a disguised 2 m/s carry-off cannot reset the anchor before tripping Layer 4!
-        let cusum_hot = self.fsm.state == IntegrityState::DegradedMultipath
-            && (self.anti_spoof.vel_cusum_x.stat() > 2.5
-                || self.anti_spoof.vel_cusum_y.stat() > 2.5);
-        let eff_max_window_s = if cusum_hot {
-            self.shadow.max_window_s * 2.0
-        } else {
-            self.shadow.max_window_s
-        };
-        if self.shadow.active && self.shadow.age_s > eff_max_window_s {
-            if self.fsm.state == IntegrityState::DegradedMultipath {
-                self.shadow.sync_from(&self.eskf);
-            } else {
-                self.shadow.active = false;
-            }
+        match self.fsm.state {
+            IntegrityState::Nominal => {}
+            IntegrityState::DegradedMultipath => self.renew_shadows(),
+            _ => self.shadow.active &= self.shadow.age_s <= self.shadow.max_window_s,
         }
-        let shadow_vel = if self.shadow.active
-            && self.shadow.age_s >= 0.5
-            && self.shadow.age_s <= eff_max_window_s
-        {
+        let shadow_vel = if self.shadow.active && self.shadow.age_s >= 0.5 {
             Some((self.shadow.v, self.shadow.velocity_std_mps()))
         } else {
             None
@@ -998,7 +1016,7 @@ impl GekkZeroEngine {
                     self.pending_continuity_break = true;
                 }
             }
-            self.shadow.sync_from(&self.eskf);
+            self.sync_shadows();
             self.anti_spoof.reset_cusum();
         } else if action.accept_gnss_pos {
             let gate = if ev.multipath_detected {
@@ -1052,10 +1070,8 @@ impl GekkZeroEngine {
             if let (Some((_, rh)), true) = (self.last_baro_rel_h, old_enough) {
                 self.last_gnss_alt_for_baro = Some((g.mono_ns, g.alt_ellipsoid_m, rh));
             }
-            let calm = self.anti_spoof.vel_cusum_x.stat() < 2.5
-                && self.anti_spoof.vel_cusum_y.stat() < 2.5;
-            if self.shadow.needs_refresh() || (calm && self.shadow.is_outclassed_by(&self.eskf)) {
-                self.shadow.sync_from(&self.eskf);
+            if !self.is_shadow_suspicious() && self.shadow.is_outclassed_by(&self.eskf) {
+                self.sync_shadows();
             }
         }
 
@@ -2008,6 +2024,24 @@ mod tests {
                 trip.drive(0.5, 0.2 * libm::cos(0.09 * t), |_| {});
                 assert!(trip.tilt_error() < 0.3, "{yaw}: {}", trip.tilt_error());
             }
+        }
+    }
+
+    /// A reference taken from the filter after the start of the deception knows nothing of it.
+    #[test]
+    fn a_slow_pull_is_noticed_whenever_it_begins() {
+        for wait in 0..6 {
+            let mut trip = Trip::new(15.0);
+            for accel in [0.0, -2.0, 0.0, 2.0, 0.0] {
+                trip.drive(6.0, accel, |_| {});
+            }
+            trip.drive(30.0 + 2.0 * f64::from(wait), 0.0, assert_nominal);
+            trip.spoofed_speed = 2.5;
+            let mut noticed = false;
+            trip.drive(12.0, 0.0, |sol| {
+                noticed |= sol.integrity == IntegrityState::SuspectSpoof;
+            });
+            assert!(noticed, "{wait}");
         }
     }
 
