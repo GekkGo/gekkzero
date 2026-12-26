@@ -86,13 +86,24 @@ impl MotionHistory {
         None
     }
 
+    /// Velocity gained in the second before `mono_ns`, or since the oldest entry.
+    pub fn in_last_second(&self, mono_ns: u64) -> Vec3 {
+        let start = self.at(mono_ns.saturating_sub(1_000_000_000));
+        let start = start.unwrap_or_else(|| self.oldest());
+        let end = self.at(mono_ns).unwrap_or(start);
+        end.velocity - start.velocity
+    }
+
+    fn oldest(&self) -> Gain {
+        self.ring[(self.next + CAP - self.len) % CAP]
+    }
+
     /// Displacement and velocity change from `mono_ns` until now, given the velocity `v_now`.
     ///
     /// Before the oldest entry the velocity is taken as constant; the last value is the length of
     /// that extrapolation in seconds.
     pub fn since(&self, mono_ns: u64, v_now: Vec3) -> (Vec3, Vec3, f64) {
-        let oldest = self.ring[(self.next + CAP - self.len) % CAP];
-        let then = self.at(mono_ns).unwrap_or(oldest);
+        let then = self.at(mono_ns).unwrap_or_else(|| self.oldest());
         let lag_s = if mono_ns > self.now.mono_ns {
             -((mono_ns - self.now.mono_ns) as f64 * 1e-9)
         } else {
@@ -134,6 +145,11 @@ mod tests {
         assert!((0.7..1.0).contains(&missing), "{missing}");
         assert!((dp.x - (p(10.0) - p(6.0))).abs() < 1.0, "{dp:?}");
         assert!(history.at(6_000 * MS).is_none());
+        // The gain within a second, also a while ago; before the ring there is none.
+        for (at_ms, dv) in [(10_000, 2.0), (9_300, 2.0), (6_000, 0.0)] {
+            let gained = history.in_last_second(at_ms * MS).x;
+            assert!((gained - dv).abs() < 1e-9, "{at_ms}: {gained}");
+        }
         // A fix ahead of the last IMU sample is taken back.
         let (dp, _, _) = history.since(10_100 * MS, v_now);
         assert!((dp.x + 0.1 * v_now.x).abs() < 1e-9, "{dp:?}");

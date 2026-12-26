@@ -22,6 +22,10 @@ pub const LAYER_3_BIT: u8 = 1 << 3;
 pub const LAYER_4_BIT: u8 = 1 << 4;
 pub const LAYER_5_BIT: u8 = 1 << 5;
 
+/// The errors of fixes in quick succession repeat, so ten fixes in one second are no more evidence
+/// than one. Whatever counts fixes counts at most one per interval of this length.
+pub const COUNT_INTERVAL_NS: u64 = 800_000_000;
+
 /// 2D `(ΔAGC, ΔC/N0)` RF physical-layer classification (zero dead zones!).
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +117,40 @@ impl DetectorEvidence {
     }
 }
 
+/// Averages the residuals of fixes that come faster than [`COUNT_INTERVAL_NS`].
+#[derive(Clone, Copy, Debug)]
+struct ResidualMean {
+    sum: [f64; 2],
+    count: u32,
+    last_ns: u64,
+}
+
+impl ResidualMean {
+    const fn new() -> Self {
+        Self {
+            sum: [0.0; 2],
+            count: 0,
+            last_ns: 0,
+        }
+    }
+
+    /// Returns the mean once per interval.
+    fn push(&mut self, mono_ns: u64, residual: [f64; 2]) -> Option<[f64; 2]> {
+        self.sum = [self.sum[0] + residual[0], self.sum[1] + residual[1]];
+        self.count += 1;
+        if mono_ns.saturating_sub(self.last_ns) < COUNT_INTERVAL_NS {
+            return None;
+        }
+        let count = self.count as f64;
+        let mean = self.sum.map(|sum| sum / count);
+        *self = Self {
+            last_ns: mono_ns,
+            ..Self::new()
+        };
+        Some(mean)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct LayerState {
     pub cfg: AntiSpoofConfig,
@@ -130,6 +168,7 @@ pub struct LayerState {
     // Layer 4: AR(1)-whitened velocity CUSUM (shadow vs GNSS)
     pub vel_cusum_x: TwoSidedCusum,
     pub vel_cusum_y: TwoSidedCusum,
+    vel_residual: ResidualMean,
     // Layer 0: last *non-vetoed* trusted/candidate fix for teleport check
     has_prev_fix: bool,
     prev_fix_mono_ns: u64,
@@ -151,6 +190,7 @@ impl LayerState {
             low_raim_streak: 0,
             vel_cusum_x: TwoSidedCusum::new(cfg.cusum_k, cfg.cusum_h, cfg.cusum_ar1_rho),
             vel_cusum_y: TwoSidedCusum::new(cfg.cusum_k, cfg.cusum_h, cfg.cusum_ar1_rho),
+            vel_residual: ResidualMean::new(),
             has_prev_fix: false,
             prev_fix_mono_ns: 0,
             prev_fix_enu: Vec3::ZERO,
@@ -161,6 +201,7 @@ impl LayerState {
     pub fn reset_cusum(&mut self) {
         self.vel_cusum_x.reset();
         self.vel_cusum_y.reset();
+        self.vel_residual = ResidualMean::new();
     }
 
     /// Convert the remembered fix when the local ENU frame moves.
@@ -340,14 +381,15 @@ impl LayerState {
 
     /// Evaluate PVT fix across Layers 0, 3, 4, and 5 (runs on ALL platforms incl. iOS!).
     ///
-    /// `fix_enu` is the position at `fix.mono_ns`; `vel_enu` and the statistics are those at the
-    /// filter's epoch, which is later if the fix was delivered late.
+    /// `fix_enu` is the position at `fix.mono_ns`; `vel_enu` with its 1σ (east, north) and the
+    /// statistics are those at the filter's epoch, which is later if the fix was delivered late.
     #[allow(clippy::too_many_arguments)]
     pub fn eval_gnss_fix(
         &mut self,
         fix: &GnssFix,
         fix_enu: Vec3,
         vel_enu: Vec3,
+        vel_std: [f64; 2],
         pos_nis: f64,
         vel_nis: Option<f64>,
         shadow_vel: Option<(Vec3, [f64; 2])>,
@@ -432,12 +474,15 @@ impl LayerState {
         // Layer 4: Bounded shadow velocity CUSUM (detects slow frog-boil carry-off ramps!)
         if fix.has_velocity {
             if let Some((sv, [std_x, std_y])) = shadow_vel {
-                let fix_std = fix.speed_acc_mps.max(0.5) as f64;
-                let ex = (vel_enu.x - sv.x) / std_x.max(fix_std);
-                let ey = (vel_enu.y - sv.y) / std_y.max(fix_std);
-                let (_, tx) = self.vel_cusum_x.update(ex);
-                let (_, ty) = self.vel_cusum_y.update(ey);
-                if tx || ty {
+                let residual = [
+                    (vel_enu.x - sv.x) / std_x.max(vel_std[0]),
+                    (vel_enu.y - sv.y) / std_y.max(vel_std[1]),
+                ];
+                if let Some([ex, ey]) = self.vel_residual.push(fix.mono_ns, residual) {
+                    self.vel_cusum_x.update(ex);
+                    self.vel_cusum_y.update(ey);
+                }
+                if self.vel_cusum_x.stat().max(self.vel_cusum_y.stat()) > self.cfg.cusum_h {
                     ev.fault_reasons |= fault_reasons::SHADOW_CUSUM_RAMP;
                     l4_trip = true;
                 }

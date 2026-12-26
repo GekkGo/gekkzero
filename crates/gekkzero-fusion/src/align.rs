@@ -5,25 +5,29 @@
 //!
 //! `V(t) = V₀ + Rz(ψ) u(t) + b t`
 //!
-//! with `ψ` the unknown heading of the level frame and `b` what an imperfect levelling adds. This
-//! is linear in `(cos ψ, sin ψ, V₀, b)`, so a small Kalman filter finds the heading without a
-//! first guess, whatever way the phone lies. That `cos² ψ + sin² ψ` must come out as 1 is a check
-//! for free, and tells `b` from an even acceleration.
+//! with `ψ` the unknown heading of the level frame and `b` what an imperfect levelling adds. A
+//! receiver that smooths its velocity reports `V` as it was `τ` ago, `V - τ Rz(ψ) du/dt`. All this
+//! is linear in `(cos ψ, sin ψ, V₀, b, τ cos ψ, τ sin ψ)`, so a small Kalman filter finds the
+//! heading without a first guess, whatever way the phone lies. That `cos² ψ + sin² ψ` must come out
+//! as 1 is a check for free, and tells `b` from an even acceleration.
 
 use gekkzero_core::math::{Mat3, Vec3};
 
 use crate::history::Gain;
 
-const DIM: usize = 6;
+const DIM: usize = 8;
 const COS: usize = 0;
 const SIN: usize = 1;
 const VEL: usize = 2;
 const BIAS: usize = 4;
+const LAG: usize = 6;
 
 /// Change of the levelling error, m/s² per √s, as an accelerometer bias turns with the car.
 const BIAS_RW: f64 = 0.05;
 /// Accelerometer noise and timing jitter, m/s per √s.
 const VEL_RW: f64 = 0.1;
+/// Delay of a smoothed velocity, s (1σ).
+const LAG_STD: f64 = 0.5;
 /// Scale-factor error of the accelerometer.
 const LENGTH_STD: f64 = 0.02;
 const MIN_FIXES: u16 = 4;
@@ -32,7 +36,7 @@ const MAX_YAW_STD: f64 = 0.25;
 
 #[derive(Clone, Copy, Debug)]
 pub struct HeadingAligner {
-    /// `cos ψ, sin ψ`, velocity (ENU) and levelling error (m/s²)
+    /// `cos ψ, sin ψ`, velocity (ENU), levelling error (m/s²) and delay times `cos ψ, sin ψ`
     x: [f64; DIM],
     p: [[f64; DIM]; DIM],
     last: Option<Gain>,
@@ -67,7 +71,8 @@ impl HeadingAligner {
         }
     }
 
-    /// Feed a GNSS velocity with its 1σ and what the accelerometer had gained at that instant.
+    /// Feed a GNSS velocity with its 1σ, what the accelerometer had gained at that instant, and the
+    /// acceleration it felt in the second before.
     /// `accel_std` tells how well the phone is levelled, `turn_std` how fast (rad/s) the frame of
     /// `gain` may be turning.
     pub fn observe(
@@ -75,15 +80,17 @@ impl HeadingAligner {
         velocity: Vec3,
         std: f64,
         gain: &Gain,
+        accel: Vec3,
         accel_std: f64,
         turn_std: f64,
     ) {
         let r = std * std;
         let z = [velocity.x, velocity.y];
         let Some(last) = self.last.replace(*gain) else {
-            self.x = [0.0, 0.0, z[0], z[1], 0.0, 0.0];
+            self.x = [0.0, 0.0, z[0], z[1], 0.0, 0.0, 0.0, 0.0];
             self.p = [[0.0; DIM]; DIM];
-            let var = [1.0, 1.0, r, r, accel_std * accel_std, accel_std * accel_std];
+            let (bias, lag) = (accel_std * accel_std, LAG_STD * LAG_STD);
+            let var = [1.0, 1.0, r, r, bias, bias, lag, lag];
             for (i, v) in var.into_iter().enumerate() {
                 self.p[i][i] = v;
             }
@@ -95,9 +102,11 @@ impl HeadingAligner {
             return;
         }
         self.predict(gain.velocity - last.velocity, dt, turn_std);
+        let lag = [[-accel.x, accel.y], [-accel.y, -accel.x]];
         for (axis, z) in z.into_iter().enumerate() {
             let mut h = [0.0; DIM];
             h[VEL + axis] = 1.0;
+            h[LAG..].copy_from_slice(&lag[axis]);
             let nis = self.update(&h, z, r);
             self.misfit += 0.2 * (nis - self.misfit);
         }
@@ -215,7 +224,7 @@ mod tests {
                 0.15 * libm::cos(k as f64 * 1.7),
                 0.0,
             );
-            aligner.observe(v + noise, 0.5, &gain, tilt_std, 0.002);
+            aligner.observe(v + noise, 0.5, &gain, Vec3::ZERO, tilt_std, 0.002);
             let a = accel(k);
             v = v + a;
             let felt = a - tilt;
@@ -297,7 +306,14 @@ mod tests {
                 velocity: Vec3::new(t, 0.0, 0.0),
                 integral: Vec3::ZERO,
             };
-            aligner.observe(Vec3::new(0.3 * t, 0.0, 0.0), 0.3, &gain, 0.1, 0.002);
+            aligner.observe(
+                Vec3::new(0.3 * t, 0.0, 0.0),
+                0.3,
+                &gain,
+                Vec3::ZERO,
+                0.1,
+                0.002,
+            );
         }
         assert!(aligner.solution().is_none(), "{aligner:?}");
     }

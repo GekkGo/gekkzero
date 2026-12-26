@@ -4,7 +4,7 @@
 
 use gekkzero_core::types::IntegrityState;
 
-use crate::detectors::DetectorEvidence;
+use crate::detectors::{COUNT_INTERVAL_NS, DetectorEvidence};
 
 #[derive(Clone, Copy, Debug)]
 pub struct RecoveryConfig {
@@ -39,17 +39,46 @@ pub struct TrustAction {
     pub promote_reanchor: bool,
 }
 
+/// Epochs in a row, counting at most one per [`COUNT_INTERVAL_NS`].
+#[derive(Clone, Copy, Debug)]
+struct Streak {
+    epochs: u8,
+    last_ns: u64,
+}
+
+impl Streak {
+    const NONE: Self = Self {
+        epochs: 0,
+        last_ns: 0,
+    };
+
+    const fn first(mono_ns: u64) -> Self {
+        Self {
+            epochs: 1,
+            last_ns: mono_ns,
+        }
+    }
+
+    fn grow(&mut self, mono_ns: u64) -> u8 {
+        if self.epochs == 0 || mono_ns.saturating_sub(self.last_ns) >= COUNT_INTERVAL_NS {
+            self.epochs = self.epochs.saturating_add(1);
+            self.last_ns = mono_ns;
+        }
+        self.epochs
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct TrustFsm {
     pub cfg: RecoveryConfig,
     pub state: IntegrityState,
     last_gnss_ns: u64,
-    suspect_streak: u8,
-    clear_streak: u8,
+    suspect_streak: Streak,
+    clear_streak: Streak,
     recovery_start_ns: u64,
     from_spoof_recovery: bool,
     spoof_backoff_level: u8,
-    osnma_verified_streak: u8,
+    osnma_verified_streak: Streak,
     /// Suppress raw `p` NIS & `TELEPORT_VELOCITY` ONLY on the first fix exiting an outage.
     suppress_next_pos_gate: bool,
     pub last_fault_reasons: u64,
@@ -61,12 +90,12 @@ impl TrustFsm {
             cfg,
             state: IntegrityState::Uninit,
             last_gnss_ns: 0,
-            suspect_streak: 0,
-            clear_streak: 0,
+            suspect_streak: Streak::NONE,
+            clear_streak: Streak::NONE,
             recovery_start_ns: 0,
             from_spoof_recovery: false,
             spoof_backoff_level: 0,
-            osnma_verified_streak: 0,
+            osnma_verified_streak: Streak::NONE,
             suppress_next_pos_gate: false,
             last_fault_reasons: 0,
         }
@@ -86,7 +115,7 @@ impl TrustFsm {
         {
             // Preserve `from_spoof_recovery` and `spoof_backoff_level` across outages (fixes #5a)!
             self.state = IntegrityState::JammedDenied;
-            self.clear_streak = 0;
+            self.clear_streak = Streak::NONE;
             self.suppress_next_pos_gate = !self.from_spoof_recovery;
         }
         self.current_action(false)
@@ -121,8 +150,8 @@ impl TrustFsm {
             }
             self.state = IntegrityState::ConfirmedSpoof;
             self.from_spoof_recovery = true;
-            self.suspect_streak = self.cfg.confirm_epochs;
-            self.clear_streak = 0;
+            self.suspect_streak = Streak::NONE;
+            self.clear_streak = Streak::NONE;
             self.recovery_start_ns = 0;
             return self.current_action(false);
         }
@@ -133,7 +162,7 @@ impl TrustFsm {
                 self.state = IntegrityState::JammedDenied;
                 self.suppress_next_pos_gate = !self.from_spoof_recovery;
             }
-            self.clear_streak = 0;
+            self.clear_streak = Streak::NONE;
             return self.current_action(false);
         }
 
@@ -142,71 +171,63 @@ impl TrustFsm {
             IntegrityState::Nominal => {
                 if n_layers >= 1 {
                     self.state = IntegrityState::SuspectSpoof;
-                    self.suspect_streak = 1;
-                    self.clear_streak = 0;
+                    self.suspect_streak = Streak::first(mono_ns);
+                    self.clear_streak = Streak::NONE;
                 } else if ev.multipath_detected {
                     self.state = IntegrityState::DegradedMultipath;
-                    self.clear_streak = 0;
+                    self.clear_streak = Streak::NONE;
                 }
             }
             IntegrityState::DegradedMultipath => {
                 if n_layers >= 1 {
                     self.state = IntegrityState::SuspectSpoof;
-                    self.suspect_streak = 1;
-                    self.clear_streak = 0;
+                    self.suspect_streak = Streak::first(mono_ns);
+                    self.clear_streak = Streak::NONE;
                 } else if !ev.multipath_detected {
-                    self.clear_streak = self.clear_streak.saturating_add(1);
-                    if self.clear_streak >= self.cfg.multipath_clear_epochs {
+                    if self.clear_streak.grow(mono_ns) >= self.cfg.multipath_clear_epochs {
                         self.state = IntegrityState::Nominal;
-                        self.clear_streak = 0;
+                        self.clear_streak = Streak::NONE;
                     }
                 } else {
-                    self.clear_streak = 0;
+                    self.clear_streak = Streak::NONE;
                 }
             }
             IntegrityState::JammedDenied => {
                 // Preserve `from_spoof_recovery` across jams/outages!
                 self.state = IntegrityState::RecoveryAcquisition;
                 self.recovery_start_ns = mono_ns;
-                self.clear_streak = 0;
+                self.clear_streak = Streak::NONE;
                 self.suppress_next_pos_gate = false;
             }
             IntegrityState::SuspectSpoof => {
-                if n_layers >= 2 {
-                    self.suspect_streak = self.suspect_streak.saturating_add(1);
-                    if self.suspect_streak >= self.cfg.confirm_epochs {
+                if n_layers >= 1 {
+                    self.clear_streak = Streak::NONE;
+                    let needed = match n_layers {
+                        1 => self.cfg.confirm_epochs.saturating_add(2),
+                        _ => self.cfg.confirm_epochs,
+                    };
+                    if self.suspect_streak.grow(mono_ns) >= needed {
                         self.state = IntegrityState::ConfirmedSpoof;
                         self.from_spoof_recovery = true;
                         self.recovery_start_ns = 0;
                     }
-                } else if n_layers == 1 {
-                    self.suspect_streak = self.suspect_streak.saturating_add(1);
-                    if self.suspect_streak >= self.cfg.confirm_epochs.saturating_add(2) {
-                        self.state = IntegrityState::ConfirmedSpoof;
-                        self.from_spoof_recovery = true;
-                        self.recovery_start_ns = 0;
-                    }
-                } else {
-                    self.clear_streak = self.clear_streak.saturating_add(1);
-                    if self.clear_streak >= 4 {
-                        self.state = IntegrityState::RecoveryAcquisition;
-                        self.recovery_start_ns = mono_ns;
-                        self.suspect_streak = 0;
-                        self.clear_streak = 0;
-                    }
+                } else if self.clear_streak.grow(mono_ns) >= 4 {
+                    self.state = IntegrityState::RecoveryAcquisition;
+                    self.recovery_start_ns = mono_ns;
+                    self.suspect_streak = Streak::NONE;
+                    self.clear_streak = Streak::NONE;
                 }
             }
             IntegrityState::ConfirmedSpoof => {
                 if n_layers == 0 && !ev.jamming_detected && !ev.multipath_detected {
-                    self.clear_streak = self.clear_streak.saturating_add(1);
-                    if self.clear_streak >= 3 {
+                    if self.clear_streak.grow(mono_ns) >= 3 {
                         self.state = IntegrityState::RecoveryAcquisition;
                         self.from_spoof_recovery = true;
                         self.recovery_start_ns = mono_ns;
-                        self.clear_streak = 0;
+                        self.clear_streak = Streak::NONE;
                     }
                 } else {
-                    self.clear_streak = 0;
+                    self.clear_streak = Streak::NONE;
                 }
             }
             IntegrityState::RecoveryAcquisition => {
@@ -217,22 +238,22 @@ impl TrustFsm {
                         self.state = IntegrityState::ConfirmedSpoof;
                     } else {
                         self.state = IntegrityState::SuspectSpoof;
-                        self.suspect_streak = 1;
+                        self.suspect_streak = Streak::first(mono_ns);
                     }
-                    self.clear_streak = 0;
+                    self.clear_streak = Streak::NONE;
                     self.recovery_start_ns = 0;
                 } else {
                     if ev.osnma_verified {
-                        self.osnma_verified_streak = self.osnma_verified_streak.saturating_add(1);
+                        self.osnma_verified_streak.grow(mono_ns);
                     } else {
-                        self.osnma_verified_streak = 0;
+                        self.osnma_verified_streak = Streak::NONE;
                     }
                     if !ev.multipath_detected {
                         let required = if self.from_spoof_recovery {
                             let base = (self.cfg.spoof_base_dwell_ns << self.spoof_backoff_level)
                                 .min(self.cfg.spoof_max_dwell_ns);
                             // Sustained Galileo OSNMA cryptographic pass may shorten dwell down to 6 s.
-                            if self.osnma_verified_streak >= 3 {
+                            if self.osnma_verified_streak.epochs >= 3 {
                                 base.min(self.cfg.tunnel_dwell_ns)
                             } else {
                                 base
@@ -244,9 +265,9 @@ impl TrustFsm {
                             self.state = IntegrityState::Nominal;
                             self.from_spoof_recovery = false;
                             self.spoof_backoff_level = 0;
-                            self.osnma_verified_streak = 0;
-                            self.suspect_streak = 0;
-                            self.clear_streak = 0;
+                            self.osnma_verified_streak = Streak::NONE;
+                            self.suspect_streak = Streak::NONE;
+                            self.clear_streak = Streak::NONE;
                             promote_reanchor = true;
                         }
                     } else {
@@ -327,5 +348,72 @@ impl TrustFsm {
     pub fn should_suppress_pos_nis_for_recovery(&self) -> bool {
         self.suppress_next_pos_gate
             || (self.state == IntegrityState::RecoveryAcquisition && !self.from_spoof_recovery)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::detectors::LAYER_4_BIT;
+
+    const SECOND: u64 = 1_000_000_000;
+
+    fn evidence(layers_mask: u8) -> DetectorEvidence {
+        DetectorEvidence {
+            layers_mask,
+            ..DetectorEvidence::default()
+        }
+    }
+
+    fn nominal_fsm() -> TrustFsm {
+        let mut fsm = TrustFsm::new(RecoveryConfig::default());
+        fsm.notify_initialized(SECOND);
+        fsm
+    }
+
+    /// Seconds until a lasting anomaly is confirmed, and then until a clean signal is trusted.
+    fn seconds_to_confirm_and_return(interval_ns: u64) -> (f64, f64) {
+        let mut fsm = nominal_fsm();
+        let mut t = 2 * SECOND;
+        let mut run_until = |state, layers_mask| {
+            let start = t;
+            loop {
+                fsm.on_gnss_evidence(t, &evidence(layers_mask));
+                if fsm.state == state {
+                    return (t - start) as f64 * 1e-9;
+                }
+                t += interval_ns;
+            }
+        };
+        (
+            run_until(IntegrityState::ConfirmedSpoof, LAYER_4_BIT),
+            run_until(IntegrityState::Nominal, 0),
+        )
+    }
+
+    #[test]
+    fn a_fast_receiver_neither_accuses_nor_acquits_sooner() {
+        let (confirm, back) = seconds_to_confirm_and_return(SECOND);
+        assert_eq!(confirm, 4.0);
+        for interval_ns in [SECOND / 5, SECOND / 10] {
+            let (fast_confirm, fast_back) = seconds_to_confirm_and_return(interval_ns);
+            assert!((fast_confirm - confirm).abs() < 1.0, "{fast_confirm}");
+            assert!((fast_back - back).abs() < 1.0, "{fast_back} vs {back}");
+        }
+    }
+
+    #[test]
+    fn suspicion_ends_after_clean_epochs_in_a_row() {
+        let mut fsm = nominal_fsm();
+        for (k, flagged) in [true, false, false, true, false, false, false]
+            .into_iter()
+            .enumerate()
+        {
+            let mask = if flagged { LAYER_4_BIT } else { 0 };
+            fsm.on_gnss_evidence((2 + k as u64) * SECOND, &evidence(mask));
+            assert_eq!(fsm.state, IntegrityState::SuspectSpoof, "epoch {k}");
+        }
+        fsm.on_gnss_evidence(9 * SECOND, &evidence(0));
+        assert_eq!(fsm.state, IntegrityState::RecoveryAcquisition);
     }
 }
