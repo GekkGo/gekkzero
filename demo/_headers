@@ -1,8 +1,7 @@
 # Read by Cloudflare. GitHub Pages ignores this file, so index.html repeats the policy in a <meta>
-# tag (frame-ancestors only works as a header). 'unsafe-inline' is needed because the page keeps its
-# script and styles inline; it takes no user input.
+# tag (frame-ancestors only works as a header). Scripts, styles and fonts are files of this folder.
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin

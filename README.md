@@ -1,61 +1,63 @@
 <div align="center">
 
+<img src="demo/social-preview.png" alt="GekkZero: open-source positioning engine" width="760">
+
 # GekkZero
 
-**(*GEKK-zee-roh*)**
+**An open-source positioning engine that does not take GPS at its word.**
 
-### Zero-GPS. Zero-trust GNSS. Zero-alloc.
+Inertial dead reckoning, a 24-state error-state Kalman filter and layered GNSS integrity checks,<br>in `no_std` Rust with no heap allocation.
 
-*A physics-locked, spoof-resistant, tunnel-continuous 6-DoF positioning kernel in Rust that keeps gripping the true road when GPS dies, drifts underground, or lies.*
+[![CI](https://github.com/GekkGo/gekkzero/actions/workflows/ci.yml/badge.svg)](https://github.com/GekkGo/gekkzero/actions)
+[![License: Apache-2.0 OR MIT](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-111111.svg)](#license-and-data-hygiene)
+[![Rust 2024](https://img.shields.io/badge/rust-2024%20%7C%20no__std-111111.svg)](#workspace)
+[![WASM 47.3 KiB gzipped](https://img.shields.io/badge/wasm32-47.3%20KiB%20gzipped-267858.svg)](#quick-start)
 
-[![Live Demo: zero.gekkgo.com](https://img.shields.io/badge/demo-zero.gekkgo.com-267858.svg)](https://zero.gekkgo.com)
-[![License: Apache-2.0 OR MIT](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-111111.svg)](#licensing--odbl-hygiene)
-[![Rust: Edition 2024](https://img.shields.io/badge/rust-no__std%20core%20%7C%200--alloc-000000.svg)](#workspace-crates)
-[![WASM: ~45.7 KiB gz](https://img.shields.io/badge/wasm32-~45.7%20KiB%20gzipped-10b981.svg)](#live-browser-wasm-demo)
-[![CI Status](https://github.com/GekkGo/gekkzero/actions/workflows/ci.yml/badge.svg)](https://github.com/GekkGo/gekkzero/actions)
-
-[**Live Demo ↗**](https://zero.gekkgo.com) · [**In Simple Language**](#why-gekkzero-explained-simply) · [**Architecture & UML**](#architecture--uml-25-diagrams) · [**Physics & Math**](#the-physics--mathematics) · [**Anti-Spoofing**](#multi-layer-gnss-anti-spoofing) · [**Benchmarks**](#verified-benchmark-scorecard) · [**Contribute**](#contributing--pull-requests)
+[**Live demo**](https://zero.gekkgo.com) · [Quick start](#quick-start) · [Architecture](#architecture) · [Mathematics](#mathematics) · [Integrity](#gnss-integrity) · [Benchmarks](#benchmarks) · [Design RFC](docs/RFC-0001.md) · [Contributing](#contributing)
 
 </div>
 
 ---
 
-## Why GekkZero? (Explained Simply)
+## Contents
 
-Have you ever been driving when your navigation app suddenly:
+1. [The problem](#the-problem)
+2. [What GekkZero does](#what-gekkzero-does)
+3. [Quick start](#quick-start)
+4. [Architecture](#architecture)
+5. [Behaviour](#behaviour)
+6. [Mathematics](#mathematics)
+7. [GNSS integrity](#gnss-integrity)
+8. [Design decisions](#design-decisions)
+9. [Workspace](#workspace)
+10. [Benchmarks](#benchmarks)
+11. [Integration](#integration)
+12. [Status and limits](#status-and-limits)
+13. [Contributing](#contributing)
 
-- **Freezes** inside a tunnel or underground parking mall — right before the exit you actually needed to take?
-- **Jumps onto the parallel highway or the wrong deck** of a multi-level interchange?
-- **Drops you in the middle of the sea or an airport** because someone nearby is jamming or spoofing GPS signals?
+## The problem
 
-That happens because most apps treat GPS coordinates like gospel truth. When satellites get blocked by concrete, bounce off glass skyscrapers, or get overpowered by a fake transmitter, the blue dot panics.
+A satellite fix is a claim, not a measurement of where you are. It disappears in tunnels, bounces off glass towers, is drowned out by jammers and can be forged by a transmitter. Software that draws the reported coordinate directly inherits every one of those failures.
 
-### Think of GekkZero like a blindfolded co-pilot who feels the car move
+## What GekkZero does
 
-Even with zero satellite signal, your phone already has tiny physical sensors inside it:
-1. **Motion & turn sensors (accelerometer + gyroscope)** feel every turn, brake, speed bump, and acceleration.
-2. **A tiny air-pressure sensor (barometer)** feels when you dip down into a tunnel or spiral down to basement level B3.
-3. **A road-shape awareness layer** (optional `.ggtile` 3D map packs, a separate library today) knows the curves, ramps, bridges, and tunnel decks around you. The engine does not use it yet.
+GekkZero compares each fix with what the device physically felt, and reports a position together with how far it may be wrong and whether the signal is trusted.
 
-GekkZero cross-checks **what satellites claim** against **what physics proves your body actually felt**:
-- If you drive into a **60-second tunnel**, GekkZero seamlessly switches to dead reckoning and smoothly guides you through instead of freezing — and when GPS returns at the exit, it verifies the signal before snapping back instead of falsely accusing the real satellites of spoofing.
-- If a **spoofer teleports your GPS 5 km away** in one second, GekkZero laughs at the impossible jump and keeps you locked to your real trajectory.
-- If a **clever spoofer tries to slowly drag you off course** ("frog-boiling" at a few meters per second), GekkZero compares GPS against a protected, frozen-bias physics shadow and raises the alarm. The gentler the pull, the more it looks like ordinary sensor error, so a slow enough one can go unnoticed.
-- If **tall glass towers bounce GPS signals** around you (multipath), GekkZero does *not* falsely scream "spoofing!" — it honestly widens its uncertainty circle around your dot so you and your app know how accurate the fix really is.
+| Situation | Response |
+| --- | --- |
+| Tunnel or garage | Continues by dead reckoning, with a growing error radius, and verifies the signal at the exit |
+| Position jump | Rejects a physically impossible fix |
+| Slow drift of a false signal | Compares against a frozen-bias shadow trajectory and accumulates the disagreement |
+| Urban canyon echoes | Widens the error radius instead of raising a spoofing alarm |
+| Jamming | Holds position from the motion sensors |
 
-### GekkZero is NOT another map app
+It has no user interface and no map. It sits underneath a map SDK, a fleet system or a robot and turns untrusted sensor streams into one position stream.
 
-It has **zero UI**. It sits **underneath** Apple Maps, Google Maps, MapLibre, Valhalla, Waze-like apps, delivery fleets, drones, and ROS 2 robots — turning raw, noisy, untrusted sensors into a single honest, deterministic, cross-platform position stream.
+> **Scope.** GekkZero is spoof resistant, not spoof proof. No software on a single-antenna phone can guarantee detection of a well-matched false constellation, and a slow enough deception can look like ordinary sensor error. All published results come from simulation.
 
-> **Honest Scope:** GekkZero does **not** claim "100% spoof-proof" positioning on a single-antenna smartphone. No software can guarantee that against a matched-power multi-constellation cold-start attack (especially on closed OSes like iOS that hide raw satellite measurements). GekkZero is **spoof-resistant, tunnel-continuous, and brutally honest about observability** — emitting protection bounds (`hpl_m`, `vpl_m`, `hpl_is_overbound`) and orthogonal trust states instead of fabricating certainty.
+## Quick start
 
----
-
-## Live Browser WASM Demo
-
-**Try it live (no install):** **[https://zero.gekkgo.com](https://zero.gekkgo.com)** — hosted on Cloudflare Workers Static Assets (`150,611 B` raw / `46,761 B` gzipped, zero bundler, zero heap allocator).
-
-Or run the exact same `#![no_std]` Rust 24-DoF FEJ-ESKF + Layers 0–6 anti-spoofing kernel locally:
+Try it in the browser at **[zero.gekkgo.com](https://zero.gekkgo.com)**, or run it locally:
 
 ```bash
 chmod +x demo/build.sh && ./demo/build.sh
@@ -63,95 +65,61 @@ python3 -m http.server 4179 --bind 127.0.0.1 --directory demo
 # Open http://127.0.0.1:4179/
 ```
 
-Try scrubbing the **Shindagha 60 s Tunnel Blackout** (`t = 41s` `JammedDenied` → `t = 82–85s` `RecoveryAcquisition` → `t = 90s` clean `Nominal` recovery), inspecting **Dubai Marina Multipath Canyon** (`DegradedMultipath`, HPL ≥ error, zero false spoofs), or clicking **Inject +5 km Spoof**, **Toggle Frog-Boil**, and **Drop Signal** live.
+Run the benchmark:
 
----
+```bash
+cargo run --release -p gekkzero-cli -- bench --verify-determinism
+```
 
-## Architecture & UML 2.5 Diagrams
+## Architecture
 
-### 1. System Context & Deployment Topology
+The diagrams follow UML 2.5 concepts and are written in Mermaid, so GitHub renders them and they are reviewed like code. Mermaid has no native component, deployment or activity notation, so those views use flowcharts.
 
-GekkZero compiles the same `#![no_std]` core once and embeds everywhere — native mobile apps, web browsers, C/C++ firmware, and robotics middleware — while keeping map rendering and ODbL road data strictly decoupled.
+### Context and deployment
 
 ```mermaid
 flowchart LR
-    subgraph SENSORS["Hardware / OS Sensor Feeds"]
-        IMU["IMU (100-400 Hz) + Die Temp"]
-        BARO["Unfused Barometer (10 Hz)"]
-        GNSS["GNSS (PVT or Raw + AGC)"]
-        AUX["Optional OBD-II / AA Speed / Cell"]
+    subgraph device["«device» Phone or embedded host"]
+        S["«component»<br>Sensor drivers<br>IMU · barometer · GNSS"]
+        subgraph proc["«executionEnvironment» Host application"]
+            B["«component»<br>Binding: Rust · C ABI · WASM"]
+            K["«component»<br>GekkZeroEngine"]
+            A["«component»<br>Map or autonomy layer"]
+        end
     end
-
-    subgraph CORE["GekkZero Kernel (Apache-2.0 OR MIT)"]
-        RT["gekkzero-runtime (rtrb SPSC Rings)"]
-        ENG["GekkZeroEngine (#![no_std], 0-alloc)"]
-        GR["gekkzero-graph (.ggtile v2 mmap)"]
-    end
-
-    subgraph ABI["Language & Target Bindings"]
-        CABI["gekkzero-ffi (C11 ABI, 200 B DTO)"]
-        WASM["gekkzero-wasm (45.7 KiB gz)"]
-        NEXT["Roadmap: UniFFI / ROS 2 / MAVLink"]
-    end
-
-    subgraph APPS["Host Maps & Autonomy"]
-        MAPL["MapLibre / Valhalla"]
-        MOB["Apple Maps / Google Maps (BYO-SDK)"]
-        BOT["Drones / Fleets / ROS 2 Robots"]
-    end
-
-    IMU --> RT
-    BARO --> RT
-    GNSS --> RT
-    AUX --> RT
-    RT --> ENG
-    GR -.->|"Planned: 3D pose priors"| ENG
-    ENG --> CABI
-    ENG --> WASM
-    ENG --> NEXT
-    CABI --> MAPL
-    CABI --> MOB
-    WASM --> MAPL
-    NEXT --> BOT
+    S -->|SensorEvent| B
+    B -->|push_event / step| K
+    K -->|PositionSolution| B
+    B --> A
 ```
 
-### 2. Multi-Rate Real-Time Component Architecture
+### Components and dependencies
+
+Arrows point from a crate to the crate it depends on, as declared in each `Cargo.toml`.
 
 ```mermaid
-flowchart TB
-    subgraph PRODUCERS["Host OS Callbacks (Wait-Free Producers)"]
-        P0["IMU + Die Temp"]
-        P1["Barometer"]
-        P2["GNSS Fix + RawGnssSummary"]
-        P3["Speed / Coarse Anchor"]
-    end
-
-    P0 -->|"rtrb SPSC #0"| RQ
-    P1 -->|"rtrb SPSC #1"| RQ
-    P2 -->|"rtrb SPSC #2"| RQ
-    P3 -->|"rtrb SPSC #3"| RQ
-
-    subgraph RT_THREAD["Single-Owner 100 Hz Real-Time Thread (0 Heap Allocations)"]
-        RQ["Bounded Monotonic Reorder Queue (CLOCK_BOOTTIME / mach_continuous_time)"]
-        CAL["ThermalBiasSpline b(T_imu) + MotionCueDetector + RestDetector + HeadingAligner"]
-        BARO_T["BaroTracker (5-Sample Median + Step Blanking + Re-Anchoring)"]
-        AS["gekkzero-anti-spoof: Layers 0-6 + TrustFsm"]
-        ESKF["Tier 1: 26-nom / 24-err FEJ-ESKF + 2 Staggered ShadowPropagators (L <= 12 s)"]
-        T3["Planned: Tier 3 GraphMatcher (K_max = 16, separate crate today)"]
-    end
-
-    RQ --> CAL
-    RQ --> BARO_T
-    RQ --> AS
-    CAL --> ESKF
-    BARO_T --> ESKF
-    AS <-->|"NIS, shadow vel, recovery gates"| ESKF
-    ESKF <-.->|"s_m, yaw, curvature, deck layer"| T3
-    ESKF --> OUT["PositionSolution (#[repr(C)], 200 B)"]
-    T3 -.-> OUT
+flowchart BT
+    core["gekkzero-core<br>math · filter · statistics"]
+    spoof["gekkzero-anti-spoof<br>layers 0–6 · trust FSM"]
+    fusion["gekkzero-fusion<br>GekkZeroEngine"]
+    hosts["gekkzero-ffi · gekkzero-wasm<br>gekkzero-runtime"]
+    tools["gekkzero-cli"]
+    replay["gekkzero-replay"]
+    graph_["gekkzero-graph<br>map tiles · matcher"]
+    graphc["gekkzero-graphc"]
+    spoof --> core
+    fusion --> core
+    fusion --> spoof
+    hosts --> fusion
+    replay --> fusion
+    tools --> replay
+    tools --> fusion
+    graphc --> graph_
 ```
 
-### 3. UML 2.5 Class Diagram (Core Domain Model)
+`gekkzero-graph` is deliberately independent: the matcher is not yet connected to the engine.
+
+### Domain model
 
 ```mermaid
 classDiagram
@@ -274,11 +242,64 @@ classDiagram
     GraphMatcher ..> TileHeaderV2 : queries TileView
 ```
 
-### 4. UML 2.5 State Machine Diagram (`IntegrityState` Trust FSM)
+## Behaviour
 
-`IntegrityState` is strictly **orthogonal** to `NavMode` (`Initializing | GnssAided | DeadReckoningTunnel | DeadReckoningFree | MultiHypothesisFork | StationaryZupt`) and `context_flags` (`TRANSIT_AMBIGUITY | AIRBORNE_CABIN | ELEVATOR_VERTICAL | GARAGE_MULTI_DECK | HANDHELD_DETACHED | ACCESSORY_GNSS | VALET_UNMOUNTED | THERMAL_SHEDDING`). `MultiHypothesisFork`, `ELEVATOR_VERTICAL`, `GARAGE_MULTI_DECK` and `VALET_UNMOUNTED` are reserved: the engine does not set them yet.
+### One engine tick
 
-Baselines (AGC, receiver clock, and thermal bias spline `b(T_imu)`) adapt **only** inside `Nominal` and are frozen in every other state.
+```mermaid
+sequenceDiagram
+    autonumber
+    participant H as Host
+    participant E as GekkZeroEngine
+    participant Q as ReorderQueue
+    participant K as FejEskf
+    participant L as LayerState
+    participant F as TrustFsm
+    H->>E: push_event(sample)
+    E->>E: plausibility check
+    E->>Q: push
+    H->>E: step(now)
+    E->>Q: pop events older than the reorder window
+    loop each event, in time order
+        alt IMU
+            E->>K: propagate_imu, vehicle constraints
+        else barometer
+            E->>K: update_baro_height
+        else GNSS fix
+            E->>L: eval_gnss_fix
+            L-->>E: DetectorEvidence
+            E->>F: on_gnss_evidence
+            F-->>E: TrustAction
+            opt fix accepted
+                E->>K: update_gnss_pos, update_gnss_vel
+            end
+        end
+    end
+    E->>F: on_tick(now)
+    E-->>H: PositionSolution
+```
+
+### Life of a GNSS fix
+
+```mermaid
+flowchart TD
+    start(("●")) --> p{"Plausible values?"}
+    p -- no --> drop["Refuse and count"]
+    p -- yes --> order["Order by measurement time"]
+    order --> ev["Evaluate layers 0–5"]
+    ev --> fuse["Fuse evidence, update trust state"]
+    fuse --> d{"Trust state allows use?"}
+    d -- yes --> upd["Correct the filter"]
+    d -- no --> dr["Stay on dead reckoning"]
+    upd --> out["Publish solution and error radius"]
+    dr --> out
+    drop --> stop(("◉"))
+    out --> stop
+```
+
+### Trust state machine
+
+`IntegrityState` (how far GNSS is trusted) is independent of `NavMode` (how the position is being produced).
 
 ```mermaid
 stateDiagram-v2
@@ -317,11 +338,13 @@ stateDiagram-v2
 - **Epochs** count at most once per `0.8 s`, so a 10 Hz receiver neither accuses nor clears sooner than a 1 Hz one.
 - **Decisive layers** are 0, 3, 4 and 5. Radio (1) or ranges (2) alone raise `SuspectSpoof`, but only both together confirm it.
 - **Hard vetoes** (mock flag, `OSNMA` failure, UTC jump, teleport) lead to `ConfirmedSpoof` at once, from every state.
-- **An accusation sticks to the track:** within a minute the uncertainty of dead reckoning covers a slow drift, and nothing contradicts a false signal any more. So once the velocity of a signal has been contradicted, `ConfirmedSpoof` counts clean epochs only after the signal has jumped or changed its speed without the phone feeling it, as at the end of a deception, after it has stopped together with the car, after 3+ consecutive `OSNMA`-verified clean epochs, or after `30 min` without another contradiction.
+- **An accusation sticks to the track:** within a minute the uncertainty of dead reckoning covers a slow drift, and nothing contradicts a false signal any more. Once the velocity of a signal has been contradicted, `ConfirmedSpoof` counts clean epochs only after the signal leaves the track by a jump (never cleared by vetoed fixes or unknown heading) or an unfelt acceleration, after it stops together with the car, after 3+ consecutive `OSNMA`-verified clean epochs, or after `30 min` without another contradiction.
 - **Restart:** sometimes dead reckoning is the one that is wrong. While fixes are rejected, the engine keeps comparing the motion they describe with the motion the phone feels. If that shows for `10 s` that its own heading is wrong, or if dead reckoning claims more than `100 m/s` on the ground, it starts afresh at the next fix. It reports `continuity_break`, a position uncertainty of 1 km (1σ) and `RecoveryAcquisition`, and the signal has to serve the full dwell before it is trusted.
 - **Patience proves nothing**, because a false signal may last for hours. Only a track that itself had been trusted for less than `30 s` gives way after `300 s` of rejected fixes, and `hpl_is_overbound` then stays `false` until an `OSNMA` pass.
 
-### 5. UML 2.5 Sequence Diagram (60 s Tunnel Exit Without Deadlock)
+### Tunnel exit
+
+After a minute without satellites, honest drift can be larger than a naive acceptance gate, which would reject the real signal forever. The engine checks velocity first and re-anchors only after a verification period.
 
 Naive filters fail at tunnel exits because accumulated DR drift (50–200 m after 60 s on a typical phone, see [RFC-0001 §8](docs/RFC-0001.md)) blows past raw position $`\chi^2(3)`$ gates (`d² >> 25.9`) and deadlocks in `ConfirmedSpoof`. Here is how GekkZero avoids that trap **without** opening a 1-frame jam hijack hole:
 
@@ -360,58 +383,7 @@ sequenceDiagram
     E-->>S: PositionSolution (Nominal, GnssAided, continuity_break if > 200m)
 ```
 
-### 6. Entity-Relationship Diagram (`.ggtile` v2 & ODbL Separation)
-
-Road geometry derived from OpenStreetMap / Overture stays physically separated from any proprietary sidecars. Sidecars index by **S2 cell + quantized geometry hash** — never `osm_way_id` — preventing ODbL collective-database taint.
-
-```mermaid
-erDiagram
-    TILE_HEADER_V2 ||--|{ ROOT_DIR_ENTRY : "indexes (sorted u64 cell_id)"
-    ROOT_DIR_ENTRY ||--|| TILE_PAYLOAD : "rel_off, len (64B aligned raw)"
-    TILE_PAYLOAD ||--|{ TILE_NODE : "CSR adjacency"
-    TILE_PAYLOAD ||--|{ EDGE_RECORD_V2 : "36 B directed edge"
-    TILE_NODE ||--o{ EDGE_RECORD_V2 : "outgoing CSR list"
-    EDGE_RECORD_V2 ||--|{ VERTEX_3D : "geom_off polyline"
-
-    PROPRIETARY_SIDECAR ||..|| TILE_PAYLOAD : "RAM-only join via S2 + geom hash"
-
-    TILE_HEADER_V2 {
-        char4 magic "GGGT"
-        u16 version "2"
-        u8 compression "0=raw 1=LZ4 2=Zstd"
-        u8 digest_algo "0=dev_FNV1a 1=BLAKE3"
-        u64 root_dir_off "128 (8B aligned)"
-        u64 tile_data_off ">=128, %64==0 if raw"
-        bytes32 content_digest "over root_dir || tile_data"
-    }
-    ROOT_DIR_ENTRY {
-        u64 cell_id "S2 Hilbert L13-L15"
-        u64 rel_off "within tile_data"
-        u32 len "bytes"
-        u32 flags
-    }
-    EDGE_RECORD_V2 {
-        u16 u_node
-        u16 v_node
-        u16 len_dm "max 6553.5 m"
-        u16 bearing_start_q "CW+ North, 0.0055 deg"
-        i8 mean_curv "1e-4 rad/m"
-        i8 grade_qtr_pct
-        i8 banking_est
-        i8 layer "-12..+12"
-        u8 structure "surface/tunnel/bridge/ramp"
-        u16 transit_flags "ferry/rail/oneway/svf"
-    }
-    PROPRIETARY_SIDECAR {
-        string format ".ggmag / .ggbump / .ggspoof"
-        string join_key "S2 cell + quantized (lat,lon,hdg)"
-        string license "Proprietary / separate file"
-    }
-```
-
----
-
-## The Physics & Mathematics
+## Mathematics
 
 ### Coordinate Frames & Quaternion Convention
 - **World frame $`N`$:** **ENU** (`East` $`x`$, `North` $`y`$, `Up` $`z`$) with WGS84 Somigliana gravity $`\mathbf{g}^N = [0, 0, -g(\phi, h)]^\top`$ (Dubai $`25.2^\circ\text{N} \Rightarrow g \approx 9.7897\text{ m/s}^2`$). The tangent plane follows the vehicle: its origin moves whenever the vehicle is 1 km away from it.
@@ -514,15 +486,15 @@ $`P`$ is the filter covariance, extrapolated to the output time. $`C`$ is the er
 | `SuspectSpoof`, `ConfirmedSpoof` | 1.5 | 18 m | 15 m |
 | `RecoveryAcquisition` | 1.5 | 15 m | 12 m |
 
-The bounds depend on an honest accuracy from the receiver and have only been checked in simulated drives. `hpl_is_overbound` is explicitly `true` **only** inside `Nominal` non-`PvtOnly` operation, and not after the engine gave way to a signal without proof (see [Restart](#4-uml-25-state-machine-diagram-integritystate-trust-fsm)).
+The bounds depend on an honest accuracy from the receiver and have only been checked in simulated drives. `hpl_is_overbound` is explicitly `true` **only** inside `Nominal` non-`PvtOnly` operation, and not after the engine gave way to a signal without proof (see [Restart](#trust-state-machine)).
 
----
+## GNSS integrity
 
-## Multi-Layer GNSS Anti-Spoofing
+Independent layers each look at a different physical observable. Layer 6 combines their evidence, so one noisy detector cannot decide alone.
 
 | Layer | Observable | Platform Tier | Mechanism |
 | :---: | --- | --- | --- |
-| **0** | Provenance & Clock | All / `RawGnss` | Mock flags, TLS/UTC delta, **exact `i128` Android `GnssClock`** ($`t_{\text{GNSS}} = T - (\text{FullBias} + \text{Bias})`$), hardware discontinuity resets, non-vetoed teleport speed check (`> 300 m/s`), Galileo `OSNMA` |
+| **0** | Provenance & Clock | All / `RawGnss` | Mock flags, TLS/UTC delta, **exact `i128` Android `GnssClock`** ($`t_{\text{GNSS}} = T - (\text{FullBias} + \text{Bias})`$), hardware discontinuity resets, non-vetoed teleport speed check (`> 300 m/s`, `> 350 m/s` after outages `>= 5 s`), Galileo `OSNMA` |
 | **1** | RF Physical Layer | `RawGnss` | **2D $`(\Delta\text{AGC}, \Delta C/N_0)`$ region classifier** (broadband jam, CW/notched jam, overpower spoof, urban blockage, ambiguous carry-off; a change of input power alone is only a hint) + non-attenuated cross-SV fading correlation $`\bar{\rho}`$ |
 | **2** | Measurement Domain | `RawGnss` | Checks statistics that the host computes: post-fit RAIM ($`\text{dof} \ge 2`$), corrected Solution Separation ($`P_B - P_A`$), synthetic-low RAIM streak |
 | **3** | Filter Innovation | All | Pre-fit Mahalanobis NIS $`\nu^\top S^{-1} \nu \sim \chi^2_3`$, `9×` $`R_k`$ inflation in multipath |
@@ -530,28 +502,36 @@ The bounds depend on an honest accuracy from the receiver and have only been che
 | **5** | Physical Cross-Checks | All | Standstill conflict (only a rest that GNSS itself confirmed before; transit-flagged safe), climb of the last 1–2 minutes by GNSS against the barometer, Cell/Wi-Fi coarse anchor |
 | **6** | Evidence Fusion | All | **Layer bitmask** (prevents L1+L5 dual-band double-counting) + clipped log-odds accumulator + hysteresis FSM |
 
----
+## Design decisions
 
-## Workspace Crates
+| Decision | Reason | Cost |
+| --- | --- | --- |
+| Error-state filter over a full-state one | The error stays small, so linearisation holds and attitude remains a valid rotation | A separate reset step for the covariance |
+| First-estimate Jacobians | Avoids the filter gaining false confidence in unobservable directions | Linearisation points are fixed early |
+| `no_std`, no heap | Predictable timing, runs on phones, microcontrollers and WASM | Fixed-size buffers everywhere |
+| `forbid(unsafe_code)` in the engine crates | Memory safety where the logic lives | `unsafe` is confined to the binding crates |
+| Frozen-bias shadow propagators | A slow false signal cannot drag the reference along with it | Extra propagation per IMU sample |
+| Protection level separate from trust state | "How wrong could this be" and "is GNSS honest" are different questions | Callers must read both |
+| Deterministic replay | Every bug report can be reproduced bit for bit | No wall clock or hidden randomness |
+
+## Workspace
 
 | Crate | Purpose | Guarantees |
 | --- | --- | --- |
 | [`gekkzero-core`](crates/gekkzero-core) | ENU/FLU math, Somigliana gravity, virtual-temp baro, EGM2008 helper, **26-nom / 24-err FEJ-ESKF**, `ShadowPropagator`, $`\chi^2`$/CUSUM/Solution Separation, `ChaCha8Rng` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
 | [`gekkzero-graph`](crates/gekkzero-graph) | Pure S2-Hilbert encoder (L13–L15, verified against Google `s2geometry`; points exactly on a cell edge may differ), `.ggtile` v2 (`GGGT`) codec + archive validator, Tier 3 `GraphMatcher` (not connected to the engine yet) | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
-| [`gekkzero-anti-spoof`](crates/gekkzero-anti-spoof) | Layers 0–6 integrity detectors, 2D RF classifier, `i128` clock tracker, outage-aware `TrustFsm` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
+| [`gekkzero-anti-spoof`](crates/gekkzero-anti-spoof) | Layers 0–6 integrity detectors, 2D RF classifier, `i128` clock tracker, `AccusedTrack`, outage-aware `TrustFsm` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
 | [`gekkzero-fusion`](crates/gekkzero-fusion) | Bounded monotonic reorder queue, `BaroTracker`, `ThermalBiasSpline`, `MotionCueDetector`, `RestDetector`, `HeadingAligner`, `GekkZeroEngine` | `#![no_std]`, zero alloc, `#![forbid(unsafe_code)]` |
 | [`gekkzero-runtime`](crates/gekkzero-runtime) | Host `rtrb 0.4.1` wait-free SPSC rings with bounded per-tick drain (`64` × streams, merged by timestamp) & drop accounting | `std`, `#![forbid(unsafe_code)]` |
-| [`gekkzero-ffi`](crates/gekkzero-ffi) | Flat `#[repr(C)]` C11 ABI (`include/gekkzero.h`, `_Static_assert` layout parity, `u8` flags, unaligned safe R/W, `!Send + !Sync`) + [C sample](crates/gekkzero-ffi/examples/basic.c) | `cdylib` / `staticlib` |
+| [`gekkzero-ffi`](crates/gekkzero-ffi) | Flat `#[repr(C)]` C11 ABI v2 (`include/gekkzero.h`, `_Static_assert` layout parity, `u8` flags, unaligned safe R/W, `!Send + !Sync`) + [C sample](crates/gekkzero-ffi/examples/basic.c) | `cdylib` / `staticlib` |
 | [`gekkzero-graphc`](crates/gekkzero-graphc) | Offline `.ggtile` v2 compiler (one tile per archive), topology QA checker, Dubai stacked-deck/fork corridor generator, `inspect` command | `std` |
 | [`gekkzero-replay`](crates/gekkzero-replay) | **MCAP (`0.26.0`)** trace writer/reader (`gekkzero.v1.raw`), 9 synthetic Dubai scenarios & scorecard | `std` |
 | [`gekkzero-cli`](crates/gekkzero-cli) | `gekkzero` CLI (`bench`, `record-mcap`, `inspect-mcap`, `replay`) + zero-alloc test (first fix, outage, spoof, recovery) | `std` |
-| [`gekkzero-wasm`](crates/gekkzero-wasm) | Zero-bundler `#![no_std]` `wasm32-unknown-unknown` `cdylib` (**45.7 KiB gz**, `unreachable()` panic trap, `+atomics` guard) | `cdylib` |
+| [`gekkzero-wasm`](crates/gekkzero-wasm) | Zero-bundler `#![no_std]` `wasm32-unknown-unknown` `cdylib` (**47.3 KiB gz**, `unreachable()` panic trap, `+atomics` guard) | `cdylib` |
 
 *Binary ABI sizes (verified with `clang -std=c11` + `rustc` on `aarch64-apple-darwin` & `x86_64-linux-gnu`):* `ImuSample = 64 B` · `BaroSample = 24 B` · `GnssFix = 72 B` · `RawGnssSummary = 96 B` · `PositionSolution = 200 B`.
 
----
-
-## Verified Benchmark Scorecard
+## Benchmarks
 
 Reproduce locally with `cargo run --release -p gekkzero-cli -- bench --verify-determinism` (`CapabilityTier::RawGnss`, deterministic `seed = 42`, **synthetic Dubai physics traces** — `g = 9.7897 m/s²`, `45°C / 60% RH`, `N = −33.7 m`):
 
@@ -569,9 +549,30 @@ Reproduce locally with `cargo run --release -p gekkzero-cli -- bench --verify-de
 
 *Bit-exact replay determinism: **PASS** · Heap allocations in the engine, from first fix through outage, spoof and recovery: **0** · Tick times depend on the machine · The error never exceeded `hpl_m` or `vpl_m` where the engine vouched for them · The first six scenarios set `EngineConfig::mount`; in the `urban_*` ones the engine finds the mounting · Simulated sensors are cleaner than a phone's: `shindagha_tunnel_60s` runs graph-free and still stays far below the drift budget of a real phone in [RFC-0001 §8](docs/RFC-0001.md). Real-world RTK Dubai drive logs are the next benchmark milestone.*
 
----
+## Integration
 
-## Quickstart & Verification
+### What the host provides
+
+| Input | Units & Frame | Notes |
+| --- | --- | --- |
+| **IMU** *(required)* | m/s² incl. gravity, rad/s, phone frame | `+9.8` on the axis pointing up at rest (iOS: opposite sign, in g). A gap above `0.5 s` is bridged with growing uncertainty. |
+| **GNSS fix** *(required)* | degrees, **ellipsoid** height in m, ENU m/s, 1σ accuracies | A missing accuracy counts as `50 m` or `2 m/s`. Send the velocity if the receiver has one: several checks need it. |
+| Barometer | **Pa** (Android: hPa, iOS: kPa), °C, % | Outside air, never the phone's temperature. Values outside `30,000–120,000 Pa` are refused. |
+| Raw GNSS summary | see [`gekkzero.h`](crates/gekkzero-ffi/include/gekkzero.h) | One per band and epoch, pushed before the fix. The host computes the $`C/N_0`$ residuals, the RAIM statistic and the solution separation. |
+| Vehicle speed | m/s, negative in reverse | Limits the drift in tunnels. |
+| Cell / Wi-Fi position | degrees, radius in m | Only checks GNSS, never used as a position. |
+
+- **One clock for everything:** nanoseconds of a monotonic clock that keeps running during sleep (`CLOCK_BOOTTIME`, `elapsedRealtimeNanos`, `mach_continuous_time`). Stamp samples with the time of measurement, not of delivery.
+- Samples may arrive up to `60 ms` out of order, a fix up to `10 s` late. `push_event` returns `false` for impossible values (C ABI push calls return `GEKKZERO_ERR_SAMPLE_REFUSED` = `-4`).
+- Call `step(now)` at your output rate. There is no position until `nav_mode` leaves `Initializing`.
+- On a ferry or a car train, call `set_transit_ambiguity(true)`: there the phone feels a car that stands, while GNSS sees it move.
+
+### Implementation notes
+- **`gekkzero-ffi` unwind policy:** Workspace `[profile.release]` uses `panic = "abort"`. Host callers requiring `catch_unwind` containment must compile `gekkzero-ffi` with `panic = "unwind"`.
+- **`.ggtile` dev digest:** `gekkzero-graphc` currently writes a non-cryptographic FNV1a-256 digest explicitly tagged `digest_algo = 0` (`BLAKE3` is planned for `digest_algo = 1`). `TileHeaderV2::verify_digest` checks it. It finds corruption, not tampering.
+- **Roadmap vs. shipped:** Today's workspace delivers `v0.2` (field robustness, anti-spoofing hardening, C ABI v2, `.ggtile` v2 / standalone Tier 3 matcher). Planned next: connecting Tier 3 to the engine, OSM/Overture full-city compiler, real dual-phone RTK `gekkzero-dubai-bench`, UniFFI Swift/Kotlin packages, optional off-RT `full-fgo` banded-Cholesky smoother, and `rclrs` ROS 2 / MAVLink (`#232`/`#331`) adapters.
+
+### Build and verify
 
 ```bash
 # Format & strict lint (host + wasm32)
@@ -596,30 +597,66 @@ cargo run --release -p gekkzero-graphc -- inspect /tmp/dubai_corridor.ggtile
 
 `gekkzero --help` lists every option, such as `record-mcap --scenario NAME`, `record-mcap --events FILE` for your own sensor log, and `--seed` or `--tier`.
 
-### What the Host Provides
+### Map tile format
 
-| Input | Units & Frame | Notes |
-| --- | --- | --- |
-| **IMU** *(required)* | m/s² incl. gravity, rad/s, phone frame | `+9.8` on the axis pointing up at rest (iOS: opposite sign, in g). A gap above `0.5 s` is bridged with growing uncertainty. |
-| **GNSS fix** *(required)* | degrees, **ellipsoid** height in m, ENU m/s, 1σ accuracies | A missing accuracy counts as `50 m` or `2 m/s`. Send the velocity if the receiver has one: several checks need it. |
-| Barometer | **Pa** (Android: hPa, iOS: kPa), °C, % | Outside air, never the phone's temperature. Values outside `30,000–120,000 Pa` are refused. |
-| Raw GNSS summary | see [`gekkzero.h`](crates/gekkzero-ffi/include/gekkzero.h) | One per band and epoch, pushed before the fix. The host computes the $`C/N_0`$ residuals, the RAIM statistic and the solution separation. |
-| Vehicle speed | m/s, negative in reverse | Limits the drift in tunnels. |
-| Cell / Wi-Fi position | degrees, radius in m | Only checks GNSS, never used as a position. |
+The `.ggtile` v2 format used by the standalone matcher:
 
-- **One clock for everything:** nanoseconds of a monotonic clock that keeps running during sleep (`CLOCK_BOOTTIME`, `elapsedRealtimeNanos`, `mach_continuous_time`). Stamp samples with the time of measurement, not of delivery.
-- Samples may arrive up to `60 ms` out of order, a fix up to `10 s` late. `push_event` returns `false` for impossible values.
-- Call `step(now)` at your output rate. There is no position until `nav_mode` leaves `Initializing`.
-- On a ferry or a car train, call `set_transit_ambiguity(true)`: there the phone feels a car that stands, while GNSS sees it move.
+Road geometry derived from OpenStreetMap / Overture stays physically separated from any proprietary sidecars. Sidecars index by **S2 cell + quantized geometry hash** — never `osm_way_id` — preventing ODbL collective-database taint.
 
-### Important Implementation Notes
-- **`gekkzero-ffi` unwind policy:** Workspace `[profile.release]` uses `panic = "abort"`. Host callers requiring `catch_unwind` containment must compile `gekkzero-ffi` with `panic = "unwind"`.
-- **`.ggtile` dev digest:** `gekkzero-graphc` currently writes a non-cryptographic FNV1a-256 digest explicitly tagged `digest_algo = 0` (`BLAKE3` is planned for `digest_algo = 1`). `TileHeaderV2::verify_digest` checks it. It finds corruption, not tampering.
-- **Roadmap vs. shipped:** Today's workspace delivers `v0.1` + the `v0.5` `.ggtile` v2 / standalone Tier 3 matcher / C11 ABI foundation. Planned next: connecting Tier 3 to the engine, OSM/Overture full-city compiler, real dual-phone RTK `gekkzero-dubai-bench`, UniFFI Swift/Kotlin packages, optional off-RT `full-fgo` banded-Cholesky smoother, and `rclrs` ROS 2 / MAVLink (`#232`/`#331`) adapters.
+```mermaid
+erDiagram
+    TILE_HEADER_V2 ||--|{ ROOT_DIR_ENTRY : "indexes (sorted u64 cell_id)"
+    ROOT_DIR_ENTRY ||--|| TILE_PAYLOAD : "rel_off, len (64B aligned raw)"
+    TILE_PAYLOAD ||--|{ TILE_NODE : "CSR adjacency"
+    TILE_PAYLOAD ||--|{ EDGE_RECORD_V2 : "36 B directed edge"
+    TILE_NODE ||--o{ EDGE_RECORD_V2 : "outgoing CSR list"
+    EDGE_RECORD_V2 ||--|{ VERTEX_3D : "geom_off polyline"
 
----
+    PROPRIETARY_SIDECAR ||..|| TILE_PAYLOAD : "RAM-only join via S2 + geom hash"
 
-## Contributing & Pull Requests
+    TILE_HEADER_V2 {
+        char4 magic "GGGT"
+        u16 version "2"
+        u8 compression "0=raw 1=LZ4 2=Zstd"
+        u8 digest_algo "0=dev_FNV1a 1=BLAKE3"
+        u64 root_dir_off "128 (8B aligned)"
+        u64 tile_data_off ">=128, %64==0 if raw"
+        bytes32 content_digest "over root_dir || tile_data"
+    }
+    ROOT_DIR_ENTRY {
+        u64 cell_id "S2 Hilbert L13-L15"
+        u64 rel_off "within tile_data"
+        u32 len "bytes"
+        u32 flags
+    }
+    EDGE_RECORD_V2 {
+        u16 u_node
+        u16 v_node
+        u16 len_dm "max 6553.5 m"
+        u16 bearing_start_q "CW+ North, 0.0055 deg"
+        i8 mean_curv "1e-4 rad/m"
+        i8 grade_qtr_pct
+        i8 banking_est
+        i8 layer "-12..+12"
+        u8 structure "surface/tunnel/bridge/ramp"
+        u16 transit_flags "ferry/rail/oneway/svf"
+    }
+    PROPRIETARY_SIDECAR {
+        string format ".ggmag / .ggbump / .ggspoof"
+        string join_key "S2 cell + quantized (lat,lon,hdg)"
+        string license "Proprietary / separate file"
+    }
+```
+
+## Status and limits
+
+- Version `0.2`. Interfaces may change before `1.0`.
+- Every number here comes from simulated drives. Real recorded drives with reference positions are the most valuable missing piece.
+- The road matcher and map tiles are not connected to the engine.
+- On a single-antenna phone, detection of a well-matched false signal cannot be guaranteed.
+- Not certified for safety-of-life use.
+
+## Contributing
 
 **Pull requests, bug reports, field traces, and adversarial math reviews are warmly welcome!** We want GekkZero to become a credible, community-owned open standard that any map, fleet, drone, or robotics project can drop in underneath their stack.
 
@@ -632,20 +669,19 @@ cargo run --release -p gekkzero-graphc -- inspect /tmp/dubai_corridor.ggtile
 
 ### Before Opening a PR
 1. Keep `gekkzero-core`, `gekkzero-graph`, `gekkzero-anti-spoof`, and `gekkzero-fusion` strictly **`#![no_std]`**, zero-alloc, and **`#![forbid(unsafe_code)]`**.
-2. Keep every PR green on the commands in [Quickstart & Verification](#quickstart--verification) (especially `clippy -D warnings`, determinism, and the zero-alloc test).
+2. Keep every PR green on the commands in [Build and verify](#build-and-verify) (especially `clippy -D warnings`, determinism, and the zero-alloc test).
 3. Respect licensing hygiene: **code is `Apache-2.0 OR MIT` only** (no GPL/AGPL; no ODbL data baked into code crates).
 
----
+## Documentation and license
 
-## Architecture RFC & Documentation
-- Full peer-verified design, adversarial critic audit trail, platform API matrices, drift budgets, and MapKit/Google Maps ToS boundaries: **[docs/RFC-0001.md](docs/RFC-0001.md)**.
+- Full design, platform API matrices, drift budgets and map provider terms: **[docs/RFC-0001.md](docs/RFC-0001.md)**.
 - License & source policy: **[deny.toml](deny.toml)**.
 - C11 ABI specification: **[crates/gekkzero-ffi/include/gekkzero.h](crates/gekkzero-ffi/include/gekkzero.h)** · complete C sample: **[crates/gekkzero-ffi/examples/basic.c](crates/gekkzero-ffi/examples/basic.c)**.
 
-## Licensing & ODbL Hygiene
+### License and data hygiene
 - All engine, spec, tool, and binding crates are dual-licensed under **`Apache-2.0 OR MIT`** ([LICENSE-APACHE](LICENSE-APACHE), [LICENSE-MIT](LICENSE-MIT)).
 - Compiled road-graph packs (`.ggtile`, **ODbL v1.0** from OSM/Overture) must remain **physically separated** from any proprietary sidecars (`.ggmag`, `.ggbump`, `.ggspoof`), joined only in RAM at runtime via S2 cell + quantized geometry hash.
 
 <div align="center">
-<sub>Built under <b>GekkGo</b> · Contributions welcome — open an issue, share a canyon trace, or break our math with a PR.</sub>
+<sub>Built under <b>GekkGo</b> · Conceived and directed by <a href="https://github.com/faseehfawaz">@faseehfawaz</a> · Contributions welcome — open an issue, share a canyon trace, or break our math with a PR.</sub>
 </div>

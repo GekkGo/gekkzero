@@ -1,1849 +1,568 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <!-- Same policy as in _headers, which GitHub Pages ignores. Change both together. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <meta name="description" content="GekkZero — open-source, #![no_std], zero-alloc, spoof-resistant 6-DoF positioning kernel in Rust compiled to 45.7 KiB WebAssembly." />
-  <title>GekkZero — Open-Source Spoof-Resistant Positioning Research</title>
-  <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://zero.gekkgo.com/" />
-  <meta property="og:title" content="GekkZero — Open-Source Spoof-Resistant Positioning Research" />
-  <meta property="og:description" content="Scrub a tunnel blackout or inject GNSS spoofing into a #![no_std] Rust positioning kernel, live in your browser." />
-  <meta property="og:image" content="https://zero.gekkgo.com/social-preview.png" />
-  <meta property="og:image:width" content="1200" />
-  <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="GekkZero: a fused track that carries on after the GNSS fixes stop, with its protection ring." />
-  <meta name="twitter:card" content="summary_large_image" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='12' fill='%23111'/%3E%3Ccircle cx='12' cy='12' r='8' fill='none' stroke='%2379b99e' stroke-width='2'/%3E%3Ccircle cx='12' cy='12' r='3' fill='%23fff'/%3E%3C/svg%3E" />
-  <script>
-    // Before the first paint: a saved choice wins, otherwise the system setting counts.
-    (() => {
-      let saved = null;
-      try { saved = localStorage.getItem("gekkzero-theme"); } catch { /* storage is blocked */ }
-      if (saved ? saved === "dark" : matchMedia("(prefers-color-scheme: dark)").matches) {
-        document.documentElement.setAttribute("data-theme", "dark");
-      }
-    })();
-  </script>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <!-- print + onload: a slow or blocked font server must not keep the page blank. -->
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
-  <style>
-    :root {
-      color-scheme: light;
-      --paper: #ffffff;
-      --surface: #f5f5f3;
-      --surface-2: #efefec;
-      --ink: #101010;
-      --muted: #6e6e70;
-      --line: #e4e4e2;
-      --obsidian: #111111;
-      --obsidian-card: #1a1a19;
-      --obsidian-line: #2d2d2b;
-      --obsidian-ink: #eaeae7;
-      --obsidian-muted: #a1a19d;
-      --brand: #267858;
-      --brand-text: #1f6449;
-      --track: #71717a;
-      --raw: #dc2626;
-      --brand-mint: #79b99e;
-      --brand-focus: #4c947d;
-      --glass-nav: rgba(17, 17, 17, 0.88);
-      --canvas-bg: #fafaf8;
-      --grid-line: #ebebe8;
-      --ok: #267858;
-      --warn: #d97706;
-      --bad: #dc2626;
-      --jam: #4f46e5;
-      --suspect: #ea580c;
-      --recov: #0284c7;
-      --shadow: 0 10px 30px rgba(0, 0, 0, 0.06);
-    }
-
-    :root[data-theme="dark"] {
-      color-scheme: dark;
-      --paper: #111111;
-      --surface: #1b1b1a;
-      --surface-2: #242422;
-      --ink: #eaeae7;
-      --muted: #a6a6a2;
-      --line: #30302e;
-      --canvas-bg: #161615;
-      --grid-line: #242422;
-      --brand: #79b99e;
-      --brand-text: #79b99e;
-      --track: #a1a1aa;
-      --raw: #f87171;
-      --ok: #79b99e;
-      --shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
-    }
-
-    * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; scroll-padding-top: 86px; }
-    @media (prefers-reduced-motion: reduce) {
-      html { scroll-behavior: auto; }
-      * { transition: none !important; }
-    }
-    .sr-only {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-    }
-    .skip-link {
-      position: absolute;
-      top: -60px;
-      left: 18px;
-      z-index: 50;
-      padding: 11px 20px;
-      border-radius: 999px;
-      background: var(--ink);
-      color: var(--paper);
-    }
-    .skip-link:focus { top: 10px; }
-    body {
-      margin: 0;
-      font-family: "Outfit", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-      background: var(--paper);
-      color: var(--ink);
-      -webkit-font-smoothing: antialiased;
-      line-height: 1.5;
-    }
-    code, pre, .mono {
-      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-    }
-    a { color: inherit; }
-    button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible, [tabindex]:focus-visible {
-      outline: 2px solid var(--brand-focus);
-      outline-offset: 2px;
-    }
-
-    /* Floating dark-glass pill header (GekkGo visual grammar) */
-    .topbar-wrap {
-      position: sticky;
-      top: 14px;
-      z-index: 40;
-      padding: 0 18px;
-      max-width: 1240px;
-      margin: 14px auto 0;
-    }
-    header.topbar {
-      background: var(--glass-nav);
-      color: var(--obsidian-ink);
-      border: 1px solid var(--obsidian-line);
-      border-radius: 999px;
-      padding: 10px 14px 10px 18px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 14px;
-      backdrop-filter: blur(18px);
-      -webkit-backdrop-filter: blur(18px);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
-    }
-    .brand-link {
-      display: inline-flex;
-      align-items: center;
-      gap: 10px;
-      text-decoration: none;
-      font-weight: 700;
-      font-size: 16px;
-      letter-spacing: -0.02em;
-      white-space: nowrap;
-    }
-    .brand-tag {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--obsidian-muted);
-      padding: 2px 7px;
-      border-radius: 999px;
-      border: 1px solid var(--obsidian-line);
-    }
-    nav.top-links {
-      display: flex;
-      align-items: center;
-      gap: 18px;
-      font-size: 13px;
-      color: #d4d4d0;
-    }
-    nav.top-links a {
-      text-decoration: none;
-      line-height: 24px;
-      transition: color 0.15s ease;
-    }
-    nav.top-links a:hover { color: #ffffff; }
-    .top-actions { display: flex; align-items: center; gap: 8px; }
-    .status-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 6px 11px;
-      border-radius: 999px;
-      border: 1px solid var(--obsidian-line);
-      background: rgba(255, 255, 255, 0.05);
-      color: var(--obsidian-ink);
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 11px;
-      white-space: nowrap;
-    }
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--brand-mint);
-      flex-shrink: 0;
-    }
-    .icon-btn {
-      width: 34px;
-      height: 34px;
-      padding: 0;
-      border-radius: 999px;
-      border: 1px solid var(--obsidian-line);
-      background: rgba(255, 255, 255, 0.06);
-      color: var(--obsidian-ink);
-      font-size: 15px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-    }
-    .nav-cta {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 7px 14px;
-      border-radius: 999px;
-      background: #ffffff;
-      color: #101010;
-      font-size: 13px;
-      font-weight: 600;
-      text-decoration: none;
-      white-space: nowrap;
-    }
-    .nav-cta:hover { background: #eaeae7; }
-
-    /* Container */
-    main {
-      max-width: 1204px;
-      margin: 0 auto;
-      padding: 20px 18px 40px;
-      display: grid;
-      gap: 56px;
-    }
-
-    /* Dark architectural research hero */
-    .hero {
-      background:
-        radial-gradient(640px 300px at 85% 20%, rgba(121, 185, 158, 0.14), transparent 65%),
-        radial-gradient(480px 260px at 12% 85%, rgba(79, 70, 229, 0.08), transparent 65%),
-        linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
-        linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px),
-        var(--obsidian);
-      background-size: auto, auto, 42px 42px, 42px 42px, auto;
-      color: var(--obsidian-ink);
-      border: 1px solid var(--obsidian-line);
-      border-radius: 28px;
-      padding: 44px 40px 32px;
-      display: grid;
-      gap: 32px;
-      box-shadow: var(--shadow);
-    }
-    .hero-top {
-      display: grid;
-      grid-template-columns: 1.55fr minmax(378px, 1fr);
-      gap: 32px;
-      align-items: center;
-    }
-    .eyebrow {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 12px;
-      border-radius: 999px;
-      border: 1px solid var(--obsidian-line);
-      background: rgba(255, 255, 255, 0.04);
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 11px;
-      letter-spacing: 0.06em;
-      color: #cfcfca;
-      width: fit-content;
-      margin-bottom: 16px;
-    }
-    .hero h1 {
-      margin: 0;
-      font-size: clamp(34px, 4.9vw, 58px);
-      line-height: 1.04;
-      letter-spacing: -0.035em;
-      font-weight: 700;
-      color: #ffffff;
-    }
-    .hero-sub {
-      margin: 16px 0 0;
-      font-size: 17px;
-      line-height: 1.55;
-      color: var(--obsidian-muted);
-      max-width: 60ch;
-    }
-    .hero-ctas {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      margin-top: 24px;
-    }
-    .btn-white {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 11px 20px;
-      border-radius: 999px;
-      background: #ffffff;
-      color: #101010;
-      font-weight: 600;
-      font-size: 14px;
-      text-decoration: none;
-      border: 1px solid #ffffff;
-    }
-    .btn-white:hover { background: #eaeae7; }
-    .btn-ghost {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 11px 20px;
-      border-radius: 999px;
-      background: transparent;
-      color: var(--obsidian-ink);
-      font-weight: 500;
-      font-size: 14px;
-      text-decoration: none;
-      border: 1px solid #3a3a37;
-    }
-    .btn-ghost:hover { border-color: #79b99e; color: #ffffff; }
-    .hero-diagram {
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid var(--obsidian-line);
-      border-radius: 20px;
-      padding: 18px;
-      overflow-x: auto;
-    }
-    /* Below these widths the labels get too small to read, so the diagrams scroll instead. */
-    .hero-diagram svg { display: block; min-width: 340px; }
-    .arch-card svg { display: block; min-width: 860px; }
-    .hero-metrics {
-      border-top: 1px solid var(--obsidian-line);
-      padding-top: 22px;
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 18px;
-    }
-    .hm-k {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 11px;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      color: var(--obsidian-muted);
-    }
-    .hm-v {
-      font-size: 28px;
-      font-weight: 700;
-      letter-spacing: -0.025em;
-      margin-top: 4px;
-      color: #ffffff;
-      font-variant-numeric: tabular-nums;
-    }
-    .hm-s { font-size: 12px; color: var(--obsidian-muted); margin-top: 2px; }
-
-    /* Section headings */
-    section { display: grid; gap: 18px; }
-    .sec-head {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: flex-end;
-      gap: 12px;
-    }
-    .sec-kicker {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 11px;
-      letter-spacing: 0.09em;
-      text-transform: uppercase;
-      color: var(--brand);
-      font-weight: 600;
-    }
-    h2 {
-      margin: 4px 0 0;
-      font-size: clamp(24px, 3vw, 34px);
-      letter-spacing: -0.03em;
-      line-height: 1.1;
-    }
-    .sec-lead {
-      margin: 0;
-      font-size: 15px;
-      color: var(--muted);
-      max-width: 62ch;
-    }
-
-    /* Interactive WASM Sandbox */
-    .controls {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 9px;
-      align-items: center;
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 18px;
-      padding: 12px 14px;
-      margin: 0;
-    }
-    .controls:disabled > * { opacity: 0.5; cursor: not-allowed; }
-    .controls select, .controls button {
-      font: inherit;
-      font-size: 13px;
-      font-weight: 500;
-      border-radius: 12px;
-      border: 1px solid var(--line);
-      background: var(--paper);
-      color: var(--ink);
-      padding: 8px 12px;
-      cursor: pointer;
-      transition: border-color 0.12s ease, background 0.12s ease;
-    }
-    .controls button:hover, .controls select:hover { border-color: var(--ink); }
-    .controls button.primary {
-      background: var(--ink);
-      color: var(--paper);
-      border-color: var(--ink);
-    }
-    .controls button[aria-pressed="true"] {
-      background: var(--bad);
-      color: #ffffff;
-      border-color: var(--bad);
-    }
-    #injDrop[aria-pressed="true"] {
-      background: var(--jam);
-      color: #ffffff;
-      border-color: var(--jam);
-    }
-    .sep { width: 1px; height: 26px; background: var(--line); margin: 0 2px; }
-    @media (max-width: 960px) { .sep { display: none; } }
-
-    .sandbox-grid {
-      display: grid;
-      grid-template-columns: 1.75fr 1fr;
-      gap: 18px;
-    }
-    .sandbox-grid > *, .grid-2 > *, .grid-3 > *, main > *, section > * { min-width: 0; }
-    .card {
-      background: var(--paper);
-      border: 1px solid var(--line);
-      border-radius: 22px;
-      overflow: hidden;
-      box-shadow: var(--shadow);
-      min-width: 0;
-    }
-    .canvas-wrap {
-      position: relative;
-      background: var(--canvas-bg);
-      height: 470px;
-    }
-    @media (min-width: 981px) { .canvas-wrap { height: 560px; } }
-    .map-card { align-self: start; }
-    canvas { display: block; width: 100%; height: 100%; }
-    .legend {
-      position: absolute;
-      top: 14px;
-      left: 14px;
-      background: var(--paper);
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      padding: 7px 12px;
-      font-size: 12px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 12px;
-      opacity: 0.94;
-    }
-    .legend i {
-      display: inline-block;
-      width: 9px;
-      height: 9px;
-      border-radius: 50%;
-      margin-right: 5px;
-      vertical-align: -1px;
-    }
-    .legend i.line { width: 16px; height: 0; border-radius: 0; border-top: 3px solid var(--ink); vertical-align: 3px; }
-    .legend i.dashed { border-top: 2px dashed var(--track); }
-    .hud-banner {
-      position: absolute;
-      bottom: 14px;
-      left: 14px;
-      right: 14px;
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      background: rgba(17, 17, 17, 0.90);
-      color: #f4f4f2;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      border-radius: 12px;
-      padding: 9px 13px;
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 11.5px;
-    }
-    .scrubber {
-      padding: 12px 16px;
-      border-top: 1px solid var(--line);
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      background: var(--paper);
-    }
-    .scrubber input { flex: 1; min-width: 0; width: 100%; height: 24px; accent-color: var(--brand-focus); }
-
-    .stats { padding: 18px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-content: start; }
-    .state-box {
-      border-radius: 16px;
-      padding: 14px 16px;
-      border: 1px solid var(--line);
-      background: var(--surface);
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-    }
-    .state-label {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 10.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--muted);
-    }
-    .nav-mode { text-align: right; }
-    .state-value { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; }
-    .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    .kpi {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 12px;
-    }
-    .kpi .k {
-      font-size: 10.5px;
-      color: var(--muted);
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-    }
-    .kpi .v {
-      font-size: 21px;
-      font-weight: 700;
-      margin-top: 3px;
-      font-variant-numeric: tabular-nums;
-      letter-spacing: -0.02em;
-    }
-    .bar-wrap {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 12px;
-    }
-    .bar-track {
-      height: 8px;
-      border-radius: 999px;
-      background: var(--line);
-      overflow: hidden;
-      margin-top: 8px;
-    }
-    .bar-fill {
-      height: 100%;
-      width: 0%;
-      background: var(--ok);
-      transition: width 0.12s linear, background 0.12s linear;
-    }
-    .faults {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 11px;
-      line-height: 1.6;
-      color: var(--muted);
-      min-height: 28px;
-    }
-    .faults .chip {
-      display: inline-block;
-      margin: 2px 4px 2px 0;
-      padding: 2px 8px;
-      border-radius: 999px;
-      background: rgba(220, 38, 38, 0.12);
-      color: #b91c1c;
-      border: 1px solid rgba(220, 38, 38, 0.25);
-      font-weight: 600;
-    }
-    :root[data-theme="dark"] .faults .chip { color: #fca5a5; }
-    .note { font-size: 12px; color: var(--muted); line-height: 1.55; margin: 0; }
-    #scenarioNote { font-size: 14px; }
-    #stateNote { min-height: 3.1em; }
-
-    /* Content cards & grids */
-    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
-    .panel {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 20px;
-      padding: 22px;
-      display: grid;
-      gap: 10px;
-      align-content: start;
-    }
-    .panel h3 {
-      margin: 0;
-      font-size: 18px;
-      letter-spacing: -0.02em;
-    }
-    .panel p { margin: 0; font-size: 14px; color: var(--muted); line-height: 1.55; }
-    .eq {
-      background: var(--paper);
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      padding: 12px 14px;
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 12.5px;
-      line-height: 1.65;
-      overflow-x: auto;
-    }
-    .pill-badge {
-      display: inline-block;
-      width: fit-content;
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 10.5px;
-      font-weight: 600;
-      padding: 3px 9px;
-      border-radius: 999px;
-      background: rgba(38, 120, 88, 0.12);
-      color: var(--brand-text);
-    }
-    .svg-muted { fill: var(--muted); }
-    .svg-brand { fill: var(--brand-text); }
-    .honest-banner {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-left: 4px solid var(--brand);
-      border-radius: 16px;
-      padding: 16px 20px;
-      font-size: 14px;
-      line-height: 1.55;
-      color: var(--ink);
-    }
-
-    /* Architecture SVG wrap */
-    .arch-card {
-      background: var(--surface);
-      border: 1px solid var(--line);
-      border-radius: 22px;
-      padding: 22px;
-      overflow-x: auto;
-    }
-
-    /* Tables */
-    .table-wrap {
-      border: 1px solid var(--line);
-      border-radius: 20px;
-      overflow-x: auto;
-      background: var(--paper);
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 13.5px;
-      font-variant-numeric: tabular-nums;
-    }
-    th, td {
-      padding: 12px 15px;
-      text-align: left;
-      border-bottom: 1px solid var(--line);
-      white-space: nowrap;
-    }
-    th {
-      background: var(--surface);
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 11px;
-      letter-spacing: 0.05em;
-      text-transform: uppercase;
-      color: var(--muted);
-    }
-    /* Capitals would turn µs into MS and m into M. */
-    .unit { text-transform: none; }
-    tr:last-child td { border-bottom: none; }
-    td.num, th.num { text-align: right; }
-    .ok-txt { color: var(--ok); font-weight: 600; }
-
-    /* Code block */
-    pre.codebox {
-      margin: 0;
-      background: var(--obsidian);
-      color: #e6e6e1;
-      border: 1px solid var(--obsidian-line);
-      border-radius: 18px;
-      padding: 18px 20px;
-      font-size: 12.5px;
-      line-height: 1.65;
-      overflow-x: auto;
-    }
-    .copy-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 8px;
-    }
-    .copy-btn {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-size: 11px;
-      padding: 5px 10px;
-      border-radius: 999px;
-      border: 1px solid var(--line);
-      background: var(--paper);
-      color: var(--ink);
-      cursor: pointer;
-    }
-
-    /* Footer */
-    footer.site-footer {
-      max-width: 1204px;
-      margin: 12px auto 24px;
-      padding: 0 18px;
-    }
-    .footer-inner {
-      background: var(--obsidian);
-      color: var(--obsidian-ink);
-      border: 1px solid var(--obsidian-line);
-      border-radius: 26px;
-      padding: 32px 34px;
-      display: grid;
-      gap: 20px;
-    }
-    .footer-top {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      align-items: center;
-      gap: 16px;
-    }
-    .footer-links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 18px;
-      font-size: 13px;
-      color: #cfcfca;
-    }
-    .footer-links a { text-decoration: none; line-height: 24px; }
-    .footer-links a:hover { color: #ffffff; }
-    .footer-fine {
-      font-size: 12px;
-      color: var(--obsidian-muted);
-      line-height: 1.6;
-      border-top: 1px solid var(--obsidian-line);
-      padding-top: 16px;
-    }
-
-    @media (max-width: 980px) {
-      .hero-top { grid-template-columns: 1fr; }
-      .hero-metrics { grid-template-columns: repeat(2, 1fr); }
-      .sandbox-grid { grid-template-columns: 1fr; }
-      .grid-3 { grid-template-columns: 1fr; }
-      .grid-2 { grid-template-columns: 1fr; }
-      nav.top-links { display: none; }
-      .hero { padding: 30px 24px 24px; }
-    }
-    @media (max-width: 600px) {
-      .status-pill { display: none; }
-      .canvas-wrap { height: 390px; }
-      .hero { padding: 28px 18px 22px; }
-      .hero-diagram { padding: 12px; }
-      .hero-metrics { grid-template-columns: 1fr 1fr; }
-      .topbar .brand-tag { display: none; }
-      .nav-mode { text-align: left; }
-      .legend, .hud-banner { left: 8px; font-size: 11px; }
-      .legend { top: 8px; padding: 5px 10px; gap: 2px 10px; }
-      .hud-banner { right: 8px; bottom: 8px; padding: 7px 10px; gap: 2px 8px; }
-    }
-    @media (pointer: coarse) {
-      .controls select, .controls button, .copy-btn, .nav-cta { min-height: 44px; min-width: 44px; }
-      .copy-btn { padding: 5px 16px; }
-      .icon-btn { width: 44px; height: 44px; }
-      .scrubber { padding: 4px 16px; }
-      .scrubber input { height: 44px; }
-      .footer-links a { line-height: 44px; }
-      .footer-links { gap: 0 18px; }
-    }
-  </style>
+<meta charset="utf-8">
+<title>GekkZero: open-source positioning engine</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="description" content="GekkZero is an open-source positioning engine in Rust. It checks every GPS fix against what the car felt, and keeps a position when the signal is gone, bounced or faked.">
+<meta name="theme-color" content="#0A0A0A">
+<meta property="og:type" content="website">
+<meta property="og:title" content="GekkZero: don't take GPS at its word">
+<meta property="og:description" content="Open-source positioning engine in Rust. Run simulated GPS attacks against it in your browser.">
+<meta property="og:url" content="https://zero.gekkgo.com/">
+<meta property="og:image" content="https://zero.gekkgo.com/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="brand/app-icon.svg">
+<link rel="preload" href="fonts/bricolage.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/outfit.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
 </head>
 <body>
-  <a class="skip-link" href="#top">Skip to content</a>
-  <div class="topbar-wrap">
-    <header class="topbar">
-      <a class="brand-link" href="#top">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <circle cx="12" cy="12" r="9.5" stroke="#ffffff" stroke-width="1.8" stroke-opacity="0.9"/>
-          <circle cx="12" cy="12" r="5" stroke="#79b99e" stroke-width="1.6"/>
-          <circle cx="12" cy="12" r="2" fill="#ffffff"/>
-          <line x1="12" y1="1" x2="12" y2="4.5" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
-          <line x1="12" y1="19.5" x2="12" y2="23" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
-          <line x1="1" y1="12" x2="4.5" y2="12" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
-          <line x1="19.5" y1="12" x2="23" y2="12" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
-        </svg>
-        <span>GekkZero</span>
-        <span class="brand-tag">RFC-0001</span>
-      </a>
-      <nav class="top-links" aria-label="Primary">
-        <a href="#sandbox">Sandbox</a>
-        <a href="#architecture">Architecture</a>
-        <a href="#physics">Physics</a>
-        <a href="#benchmarks">Benchmarks</a>
-        <a href="#contribute">Contribute</a>
-      </nav>
-      <div class="top-actions">
-        <div class="status-pill"><span class="dot" id="wasmDot"></span><span id="wasmStatus">WASM</span></div>
-        <button class="icon-btn" id="themeBtn" aria-label="Toggle color theme" title="Switch light / dark theme">◐</button>
-        <a class="nav-cta" href="https://github.com/GekkGo/gekkzero" target="_blank" rel="noopener">GitHub ↗</a>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="nav-pill">
+    <a class="logo" href="#top"><img src="brand/app-icon.svg" alt="" width="36" height="36"><span>GekkZero</span></a>
+    <nav class="nav-links" id="navLinks" aria-label="Primary">
+      <a href="#how">How it works</a><a href="#math">The math</a>
+      <a href="#lab">Replay lab</a>
+      <a href="#benchmarks">Benchmarks</a>
+      <a href="#build">Build with it</a>
+      <a href="#community">Community</a>
+    </nav>
+    <div class="nav-end">
+    <button type="button" class="menu" id="menu" aria-expanded="false" aria-controls="navLinks">Menu</button>
+    <a class="btn btn-sm btn-light" href="https://github.com/GekkGo/gekkzero"><span class="pulse" aria-hidden="true"></span>GitHub</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- Hero: the engine, running -->
+<section class="hero" id="top">
+  <div class="wrap hero-head">
+    <div>
+      <p class="chip">Open-source positioning engine · v0.2 · Rust</p>
+      <h1>
+        <span class="line">Don’t take GPS</span>
+        <span class="line">at its word.</span>
+      </h1>
+    </div>
+    <div class="hero-side">
+      <p class="lead">GekkZero sits between your phone’s sensors and your map. It checks each satellite fix against what the car actually felt, and keeps a position when the signal is gone, bounced or faked.</p>
+      <div class="cta">
+        <button class="btn btn-light" id="fool" type="button">Run the attack demo</button>
+        <a class="btn btn-line" href="https://github.com/GekkGo/gekkzero">Read the code</a>
       </div>
-    </header>
+    </div>
   </div>
 
-  <main id="top">
-    <!-- Hero -->
-    <section class="hero" aria-label="Overview">
-      <div class="hero-top">
-        <div>
-          <div class="eyebrow"><span class="dot"></span><span>APACHE-2.0 OR MIT · #![NO_STD] RUST · 0 HEAP ALLOCS</span></div>
-          <h1>Zero-GPS.<br/>Zero-trust GNSS.<br/>Zero-alloc.</h1>
-          <p class="hero-sub">
-            An open-source, vendor-neutral 6-DoF positioning kernel that cross-checks untrusted satellite signals against real physics — so that vehicles, maps, drones, and ROS 2 robots still have a position, and know how far to trust it, when GPS dies in tunnels, bounces off glass towers, or gets spoofed.
-          </p>
-          <div class="hero-ctas">
-            <a class="btn-white" href="#sandbox">Run Live WASM Sandbox ↓</a>
-            <a class="btn-ghost" href="https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md" target="_blank" rel="noopener">Read RFC-0001 ↗</a>
-            <a class="btn-ghost" href="#contribute">Contribute / Cite</a>
-          </div>
+  <div class="wrap">
+    <div class="stage" id="stage">
+      <div class="view">
+        <canvas id="scene" role="img" aria-label="3D view of a simulated drive. The car is drawn where GekkZero places it, a red pin where GPS claims it is, and a ring shows how far the engine could be off."></canvas>
+        <p class="stage-msg" id="stageMsg" role="status">Starting the engine…</p>
+
+        <div class="readout" id="readout">
+          <p class="mini">Engine says</p>
+          <p class="r-state"><i id="rDot" aria-hidden="true"></i><span id="rState">Starting</span></p>
+          <dl>
+            <div><dt>Could be off by</dt><dd id="rHpl">–</dd></div>
+            <div><dt>Really off by</dt><dd id="rErr">–</dd></div>
+            <div><dt>GPS is off by</dt><dd id="rGps">–</dd></div>
+          </dl>
+          <p class="r-note" id="rNote" hidden>* Estimate only, not vouched for.</p>
         </div>
-        <div class="hero-diagram" role="region" tabindex="0" aria-label="Sensor fusion loop schematic">
-          <svg viewBox="0 0 360 220" width="100%" role="img" aria-label="GekkZero positioning kernel flow">
-            <rect x="10" y="16" width="108" height="36" rx="10" fill="#232321" stroke="#3a3a37"/>
-            <text x="64" y="38" fill="#eaeae7" font-family="JetBrains Mono, monospace" font-size="11" text-anchor="middle">IMU 100 Hz</text>
-            <rect x="10" y="68" width="108" height="36" rx="10" fill="#232321" stroke="#3a3a37"/>
-            <text x="64" y="90" fill="#eaeae7" font-family="JetBrains Mono, monospace" font-size="11" text-anchor="middle">Baro 10 Hz</text>
-            <rect x="10" y="120" width="108" height="36" rx="10" fill="#232321" stroke="#5b2b2b"/>
-            <text x="64" y="142" fill="#fca5a5" font-family="JetBrains Mono, monospace" font-size="11" text-anchor="middle">Untrusted GNSS</text>
-            <rect x="10" y="172" width="108" height="36" rx="10" fill="none" stroke="#3a3a37" stroke-dasharray="4 4"/>
-            <text x="64" y="194" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">.ggtile (planned)</text>
 
-            <path d="M118 34 L152 86 M118 86 L152 96 M118 138 L152 112" stroke="#4c947d" stroke-width="1.5" fill="none" stroke-opacity="0.8"/>
+        <ul class="key" aria-hidden="true">
+          <li><i class="k-car"></i>GekkZero</li>
+          <li><i class="k-truth"></i>Real position</li>
+          <li><i class="k-gps"></i>GPS claim</li>
+          <li><i class="k-ring"></i>Error radius</li>
+        </ul>
 
-            <rect x="152" y="54" width="112" height="106" rx="16" fill="#18221e" stroke="#79b99e" stroke-width="1.5"/>
-            <text x="208" y="84" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">NO_STD KERNEL</text>
-            <text x="208" y="106" fill="#ffffff" font-family="Outfit, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle">24-DoF ESKF</text>
-            <text x="208" y="126" fill="#cfcfca" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Layers 0–6 + FSM</text>
-            <text x="208" y="144" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Shadow L ≤ 24 s</text>
-
-            <path d="M264 107 L286 107" stroke="#79b99e" stroke-width="1.8"/>
-            <polygon points="285,102 293,107 285,112" fill="#79b99e"/>
-
-            <rect x="293" y="64" width="58" height="86" rx="12" fill="#232321" stroke="#3a3a37"/>
-            <text x="322" y="92" fill="#eaeae7" font-family="JetBrains Mono, monospace" font-size="9" text-anchor="middle">200 B</text>
-            <text x="322" y="108" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="9" text-anchor="middle">HPL/VPL</text>
-            <text x="322" y="124" fill="#eaeae7" font-family="JetBrains Mono, monospace" font-size="9" text-anchor="middle">State</text>
-            <text x="322" y="139" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="8.5" text-anchor="middle">u64 mask</text>
-          </svg>
-        </div>
+        <p class="gps-far" id="gpsFar" hidden></p>
       </div>
 
-      <div class="hero-metrics">
-        <div>
-          <div class="hm-k">Clean Highway ATE 2D</div>
-          <div class="hm-v">0.93 m</div>
-          <div class="hm-s">Dubai synthetic benchmark</div>
+      <div class="dock">
+        <p class="say" id="say" aria-live="polite">A clean drive. The satellites and the car agree.</p>
+        <div class="ribbon" aria-hidden="true">
+          <div class="ribbon-fault" id="ribbonFault"></div>
+          <div class="ribbon-track" id="ribbon"></div>
         </div>
-        <div>
-          <div class="hm-k">Marina Canyon False Spoofs</div>
-          <div class="hm-v">0</div>
-          <div class="hm-s">1.36 m ATE · DegradedMultipath</div>
-        </div>
-        <div>
-          <div class="hm-k">WASM Core Payload</div>
-          <div class="hm-v">45.7 KiB</div>
-          <div class="hm-s">gzipped · zero bundler</div>
-        </div>
-        <div>
-          <div class="hm-k">RT Tick p99 <span class="unit">(100 Hz)</span></div>
-          <div class="hm-v">26–37 µs</div>
-          <div class="hm-s">0 allocs over 100k ticks</div>
+        <div class="attacks" role="group" aria-label="Choose what goes wrong with GPS">
+          <button type="button" data-attack="teleport" aria-pressed="false"><b>Position jump</b><small>5 km teleport</small></button>
+          <button type="button" data-attack="frogboil" aria-pressed="false"><b>Slow drift</b><small>3.5 m every second</small></button>
+          <button type="button" data-attack="jammer" aria-pressed="false"><b>Jamming</b><small>radio noise</small></button>
+          <button type="button" data-attack="tunnel" aria-pressed="false"><b>Tunnel</b><small>no signal</small></button>
+          <button type="button" data-attack="marina" aria-pressed="false"><b>Urban canyon</b><small>echoes</small></button>
+          <button type="button" data-attack="highway" aria-pressed="false"><b>Clean drive</b><small>no fault</small></button>
+          <button type="button" class="pause" id="heroPause">Pause</button>
         </div>
       </div>
-    </section>
+    </div>
+    <p class="stage-note">The engine in this scene is the project’s Rust code, compiled to WebAssembly and running in your browser. The road, the car and its sensors are simulated, at 2.5 times real speed.</p>
+  </div>
+</section>
 
-    <!-- Section 1: Interactive Sandbox -->
-    <section id="sandbox">
-      <div class="sec-head">
-        <div>
-          <div class="sec-kicker">Interactive Research Artifact</div>
-          <h2>Live WASM Positioning &amp; Anti-Spoof Sandbox</h2>
-        </div>
-        <p class="sec-lead">
-          Scrub a 60 s Dubai tunnel blackout, inspect urban glass-canyon multipath handling, or inject live spoofing attacks directly into the compiled <code>#![no_std]</code> Rust kernel.
-        </p>
+<!-- What it handles -->
+<section class="sheet paper strip" aria-label="Situations covered by the benchmarks">
+  <ul class="strip-list wrap">
+    <li>Tunnels</li><li>Jammers</li><li>Teleports</li><li>Slow carry-offs</li><li>Glass towers</li><li>Stop-and-go traffic</li><li>Tilted phones</li><li>Suspended apps</li>
+  </ul>
+</section>
+
+<!-- How it works -->
+<section class="sheet paper" id="how">
+  <div class="wrap">
+    <div class="head">
+      <h2>A fix has to earn its place.</h2>
+      <p class="lead">Most apps draw whatever the receiver reports. GekkZero treats it as one claim among several, next to what the accelerometer, gyroscope and barometer felt. It draws nothing itself: it has no screen and no map, so it can sit under any of them.</p>
+    </div>
+
+    <div class="flow">
+      <article class="plaque">
+        <p class="mini">Goes in</p>
+        <h3>What the phone senses</h3>
+        <ul class="rows">
+          <li><span>Motion sensors</span><code>100 Hz</code></li>
+          <li><span>Barometer</span><code>10 Hz</code></li>
+          <li><span>GPS fix and radio readings</span><code>1–10 Hz</code></li>
+          <li><span>Car speed, cell or Wi-Fi position</span><code>optional</code></li>
+        </ul>
+      </article>
+      <article class="plaque plaque-ink">
+        <p class="mini">Decides</p>
+        <h3>The kernel</h3>
+        <ul class="rows">
+          <li><span>Error-state Kalman filter</span><code>24 states</code></li>
+          <li><span>Independent checks on GPS</span><code>layers 0–5</code></li>
+          <li><span>Evidence fusion and trust state</span><code>layer 6</code></li>
+          <li><span>Heap allocations</span><code>0</code></li>
+        </ul>
+      </article>
+      <article class="plaque">
+        <p class="mini">Comes out</p>
+        <h3>One honest answer</h3>
+        <ul class="rows">
+          <li><span>Position, height, velocity</span><code>6-DoF</code></li>
+          <li><span>How far it could be off</span><code>hpl_m</code></li>
+          <li><span>Whether GPS is trusted, and why not</span><code>integrity</code></li>
+          <li><span>A fixed C struct</span><code>200 B</code></li>
+        </ul>
+      </article>
+    </div>
+
+    <dl class="facts">
+      <div><dt>Engine download</dt><dd>47.3 <small>KiB gzipped</small></dd></div>
+      <div><dt>One tick on your device</dt><dd><span id="tick">–</span> <small>µs</small></dd></div>
+      <div><dt>Automated tests</dt><dd>168</dd></div>
+      <div><dt>Licence</dt><dd>Apache-2.0 <small>or MIT</small></dd></div>
+    </dl>
+  </div>
+</section>
+
+<!-- Engineering -->
+<section class="sheet surface" id="math">
+  <div class="wrap">
+    <div class="head">
+      <h2>The physics underneath.</h2>
+      <p class="lead">A strapdown inertial navigator, an error-state Kalman filter and a set of statistical tests. These are the core equations, each linked to the file that implements it. Symbols follow the code: <i>N</i> is the east, north, up frame, <i>P</i> the phone, <i>V</i> the vehicle.</p>
+    </div>
+    <ol class="pipe" aria-label="Processing order"><li><b>Sense</b><span>IMU, barometer, GPS</span></li><li><b>Predict</b><span>Strapdown, 24-state filter</span></li><li><b>Constrain</b><span>Vehicle physics, height</span></li><li><b>Question</b><span>Layers 0–5 test each fix</span></li><li><b>Judge</b><span>Layer 6 sets the trust state</span></li><li><b>Report</b><span>Position and error radius</span></li></ol>
+    <div class="mgrid">
+      <article class="mcard">
+        <p class="mini">01 · State</p>
+        <h3>What the filter estimates</h3>
+        <p>An error-state Kalman filter. The full state is carried outside the filter; the filter tracks only its small error, so attitude stays a proper rotation. 26 stored values, 24 error states.</p>
+        <div class="eq" tabindex="0" role="group" aria-label="State vector and attitude error"><math display="block"><mrow><mi>x</mi><mo>=</mo><mrow><mo>[</mo><mi>p</mi><mo>,</mo><mi>v</mi><mo>,</mo><mi>q</mi><mo>,</mo><msub><mi>b</mi><mi>a</mi></msub><mo>,</mo><msub><mi>b</mi><mi>g</mi></msub><mo>,</mo><msub><mi>b</mi><mi>p</mi></msub><mo>,</mo><msub><mover accent="true"><mi>b</mi><mo>˙</mo></mover><mi>p</mi></msub><mo>,</mo><mo>…</mo><mo>]</mo></mrow></mrow></math><math display="block"><mrow><mi>q</mi><mo>=</mo><mover accent="true"><mi>q</mi><mo>^</mo></mover><mo>⊗</mo><mi>exp</mi><mrow><mo>(</mo><mfrac><mn>1</mn><mn>2</mn></mfrac><mi>δ</mi><mi>θ</mi><mo>)</mo></mrow></mrow></math></div><p class="eqnote">Position, velocity, attitude, accelerometer and gyroscope bias, barometer bias and drift, then speed-sensor scale and delay, phone mounting angle and receiver clock.</p>
+        <a class="src" href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-core/src/eskf.rs">gekkzero-core/src/eskf.rs</a>
+      </article>
+      <article class="mcard">
+        <p class="mini">02 · Motion</p>
+        <h3>Dead reckoning from the sensors</h3>
+        <p>Each IMU sample turns and moves the estimate. Two-sample coning and sculling terms correct for rotation during the step, and Earth rotation and Coriolis are included.</p>
+        <div class="eq" tabindex="0" role="group" aria-label="Strapdown integration"><math display="block"><mrow><mo>Δ</mo><msub><mi>θ</mi><mi>k</mi></msub><mo>←</mo><mo>Δ</mo><msub><mi>θ</mi><mi>k</mi></msub><mo>+</mo><mfrac><mn>1</mn><mn>12</mn></mfrac><mrow><mo>(</mo><mo>Δ</mo><msub><mi>θ</mi><mrow><mi>k</mi><mo>−</mo><mn>1</mn></mrow></msub><mo>×</mo><mo>Δ</mo><msub><mi>θ</mi><mi>k</mi></msub><mo>)</mo></mrow><mo>−</mo><msup><mi>R</mi><mo>⊤</mo></msup><msub><mi>ω</mi><mrow><mi>i</mi><mi>e</mi></mrow></msub><mrow><mo>Δ</mo><mi>t</mi></mrow></mrow></math><math display="block"><mrow><mi>a</mi><mo>=</mo><mfrac><mrow><msub><mi>R</mi><mtext>mid</mtext></msub><mrow><mo>(</mo><mo>Δ</mo><mi>v</mi><mo>+</mo><mo>Δ</mo><msub><mi>v</mi><mtext>scull</mtext></msub><mo>)</mo></mrow></mrow><mrow><mo>Δ</mo><mi>t</mi></mrow></mfrac><mo>+</mo><mi>g</mi><mo>−</mo><mn>2</mn><msub><mi>ω</mi><mrow><mi>i</mi><mi>e</mi></mrow></msub><mo>×</mo><mi>v</mi></mrow></math></div><p class="eqnote">Gravity is not a constant: it follows the Somigliana formula for the WGS84 ellipsoid.</p><div class="eq" tabindex="0" role="group" aria-label="Somigliana gravity"><math display="block"><mrow><mi>g</mi><mrow><mo>(</mo><mi>φ</mi><mo>,</mo><mi>h</mi><mo>)</mo></mrow><mo>=</mo><msub><mi>g</mi><mi>e</mi></msub><mfrac><mrow><mn>1</mn><mo>+</mo><mi>k</mi><msup><mi>sin</mi><mn>2</mn></msup><mi>φ</mi></mrow><msqrt><mrow><mn>1</mn><mo>−</mo><msup><mi>e</mi><mn>2</mn></msup><msup><mi>sin</mi><mn>2</mn></msup><mi>φ</mi></mrow></msqrt></mfrac><mrow><mo>(</mo><mn>1</mn><mo>−</mo><mi>c</mi><mi>h</mi><mo>)</mo></mrow></mrow></math></div>
+        <a class="src" href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-core/src/eskf.rs">gekkzero-core/src/eskf.rs</a>
+      </article>
+      <article class="mcard">
+        <p class="mini">03 · Uncertainty</p>
+        <h3>How doubt grows and shrinks</h3>
+        <p>Prediction widens the covariance. A measurement narrows it, using the Joseph form, which keeps the matrix symmetric and positive under rounding.</p>
+        <div class="eq" tabindex="0" role="group" aria-label="Covariance prediction and Joseph update"><math display="block"><mrow><mi>P</mi><mo>←</mo><mi>Φ</mi><mi>P</mi><msup><mi>Φ</mi><mo>⊤</mo></msup><mo>+</mo><mi>Q</mi></mrow></math><math display="block"><mrow><mi>K</mi><mo>=</mo><mi>P</mi><msup><mi>H</mi><mo>⊤</mo></msup><msup><mi>S</mi><mrow><mo>−</mo><mn>1</mn></mrow></msup><mo>,</mo> <mspace width='1em'/><mi>S</mi><mo>=</mo><mi>H</mi><mi>P</mi><msup><mi>H</mi><mo>⊤</mo></msup><mo>+</mo><mi>R</mi></mrow></math><math display="block"><mrow><mi>P</mi><mo>←</mo><mrow><mo>(</mo><mi>I</mi><mo>−</mo><mi>K</mi><mi>H</mi><mo>)</mo></mrow><mi>P</mi><msup><mrow><mo>(</mo><mi>I</mi><mo>−</mo><mi>K</mi><mi>H</mi><mo>)</mo></mrow><mo>⊤</mo></msup><mo>+</mo><mi>K</mi><mi>R</mi><msup><mi>K</mi><mo>⊤</mo></msup></mrow></math></div>
+        <a class="src" href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-core/src/eskf.rs">gekkzero-core/src/eskf.rs</a>
+      </article>
+      <article class="mcard">
+        <p class="mini">04 · Vehicle physics</p>
+        <h3>A car does not slide sideways</h3>
+        <p>The rear axle has almost no sideways or vertical speed. The filter feeds that in as a measurement, which holds the drift down when there is no GPS. It is switched off in hard cornering, at low speed and while the phone is handled.</p>
+        <div class="eq" tabindex="0" role="group" aria-label="Non-holonomic constraint"><math display="block"><mrow><msub><mi>S</mi><mrow><mi>y</mi><mi>z</mi></mrow></msub><mrow><mo>(</mo><msub><mi>R</mi><mrow><mi>V</mi><mi>P</mi></mrow></msub><msubsup><mi>R</mi><mrow><mi>N</mi><mi>P</mi></mrow><mo>⊤</mo></msubsup><msup><mi>v</mi><mi>N</mi></msup><mo>−</mo><mrow><mo>[</mo><msub><mi>R</mi><mrow><mi>V</mi><mi>P</mi></mrow></msub><mrow><mo>(</mo><msub><mi>ω</mi><mi>m</mi></msub><mo>−</mo><msub><mi>b</mi><mi>g</mi></msub><mo>)</mo></mrow><mo>]</mo></mrow><mo>×</mo><mi>r</mi><mo>)</mo></mrow><mo>=</mo><mn>0</mn></mrow></math></div><p class="eqnote"><i>r</i> is the lever arm from the rear axle to the phone; <i>S<sub>yz</sub></i> keeps the sideways and vertical parts.</p>
+        <a class="src" href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-core/src/eskf.rs">gekkzero-core/src/eskf.rs</a>
+      </article>
+      <article class="mcard">
+        <p class="mini">05 · Sudden lies</p>
+        <h3>The surprise test on every fix</h3>
+        <p>Before a fix may move the car, its distance from the prediction is measured in units of the combined uncertainty. Too large for a chi-square with that many dimensions, and it is refused.</p>
+        <div class="eq" tabindex="0" role="group" aria-label="Normalised innovation squared"><math display="block"><mrow><mi>ν</mi><mo>=</mo><mi>z</mi><mo>−</mo><mi>h</mi><mrow><mo>(</mo><mover accent="true"><mi>x</mi><mo>^</mo></mover><mo>)</mo></mrow></mrow></math><math display="block"><mrow><mi>γ</mi><mo>=</mo><msup><mi>ν</mi><mo>⊤</mo></msup><msup><mi>S</mi><mrow><mo>−</mo><mn>1</mn></mrow></msup><mi>ν</mi><mo>∼</mo><msubsup><mi>χ</mi><mi>n</mi><mn>2</mn></msubsup></mrow></math></div>
+        <a class="src" href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-core/src/integrity.rs">gekkzero-core/src/integrity.rs</a>
+      </article>
+      <article class="mcard">
+        <p class="mini">06 · Slow drift</p>
+        <h3>Catching a position that creeps</h3>
+        <p>A slow drift passes each single test. So a second copy of the motion runs with frozen sensor biases, and the velocity gap between it and GPS is whitened and summed over time. Small errors in one direction add up.</p>
+        <div class="eq" tabindex="0" role="group" aria-label="Whitened two-sided CUSUM"><math display="block"><mrow><msub><mi>z</mi><mi>k</mi></msub><mo>=</mo><mfrac><mrow><msub><mi>e</mi><mi>k</mi></msub><mo>−</mo><mi>ρ</mi><msub><mi>e</mi><mrow><mi>k</mi><mo>−</mo><mn>1</mn></mrow></msub></mrow><msqrt><mrow><mn>1</mn><mo>−</mo><msup><mi>ρ</mi><mn>2</mn></msup></mrow></msqrt></mfrac></mrow></math><math display="block"><mrow><msubsup><mi>S</mi><mi>k</mi><mo>±</mo></msubsup><mo>=</mo><mi>max</mi><mrow><mo>(</mo><mn>0</mn><mo>,</mo><msubsup><mi>S</mi><mrow><mi>k</mi><mo>−</mo><mn>1</mn></mrow><mo>±</mo></msubsup><mo>±</mo><msub><mi>z</mi><mi>k</mi></msub><mo>−</mo><mi>κ</mi><mo>)</mo></mrow></mrow></math><math display="block"><mrow><mtext>alarm when</mtext><mspace width='.5em'/><mi>max</mi><mrow><mo>(</mo><msubsup><mi>S</mi><mi>k</mi><mo>+</mo></msubsup><mo>,</mo><msubsup><mi>S</mi><mi>k</mi><mo>−</mo></msubsup><mo>)</mo></mrow><mo>&gt;</mo><mi>h</mi></mrow></math></div>
+        <a class="src" href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-core/src/integrity.rs">gekkzero-core/src/integrity.rs</a>
+      </article>
+      <article class="mcard">
+        <p class="mini">07 · Height</p>
+        <h3>Barometer height in real weather</h3>
+        <p>Pressure falls with height at a rate that depends on how warm and humid the air is. GekkZero uses virtual temperature instead of the textbook 15 °C atmosphere, which is off by about 13% on a Dubai summer day.</p>
+        <div class="eq" tabindex="0" role="group" aria-label="Barometric height"><math display="block"><mrow><msub><mi>T</mi><mi>v</mi></msub><mo>=</mo><mi>T</mi><mrow><mo>(</mo><mn>1</mn><mo>+</mo><mn>0.608</mn><mi>q</mi><mo>)</mo></mrow></mrow></math><math display="block"><mrow><mo>Δ</mo><mi>h</mi><mo>=</mo><mo>−</mo><mfrac><mrow><msub><mi>R</mi><mi>d</mi></msub><msub><mi>T</mi><mi>v</mi></msub></mrow><mi>g</mi></mfrac><mi>ln</mi><mfrac><mi>p</mi><msub><mi>p</mi><mtext>ref</mtext></msub></mfrac></mrow></math></div>
+        <a class="src" href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-core/src/math.rs">gekkzero-core/src/math.rs</a>
+      </article>
+      <article class="mcard">
+        <p class="mini">08 · Honesty</p>
+        <h3>How far off it could be</h3>
+        <p>The radius combines the filter’s own doubt with the error that fixes share, which averaging cannot remove. It is widened when the signal is suspect.</p>
+        <div class="eq" tabindex="0" role="group" aria-label="Horizontal protection level"><math display="block"><mrow><mtext>HPL</mtext><mo>=</mo><msub><mi>k</mi><mi>σ</mi></msub><msqrt><mrow><msub><mi>λ</mi><mtext>max</mtext></msub><mrow><mo>(</mo><msup><mi>s</mi><mn>2</mn></msup><msub><mi>P</mi><mtext>2D</mtext></msub><mo>+</mo><msub><mi>C</mi><mtext>2D</mtext></msub><mo>)</mo></mrow></mrow></msqrt></mrow></math></div><p class="eqnote"><i>k<sub>σ</sub></i> is 4.5 with position fixes only, 3.5 with raw satellite data, 3.0 with authenticated signals. <i>s</i> depends on the trust state, and suspect states also have a minimum radius.</p>
+        <a class="src" href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-fusion/src/engine.rs">gekkzero-fusion/src/engine.rs</a>
+      </article>
+    </div>
+    <div class="trust">
+      <div>
+        <h3>The trust state machine</h3>
+        <p>Trust is lost quickly and earned back slowly. After a confirmed spoof the waiting time doubles on each repeat, from 15 to 120 seconds.</p>
+        <a class="src" href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-anti-spoof/src/fsm.rs">gekkzero-anti-spoof/src/fsm.rs</a>
       </div>
+      <ul><li class="st-good"><code>Nominal</code><span>GPS is trusted and sensor baselines adapt.</span></li><li class="st-warn"><code>DegradedMultipath</code><span>Echoes suspected. The radius widens.</span></li><li class="st-mute"><code>JammedDenied</code><span>No usable signal. Dead reckoning.</span></li><li class="st-warn"><code>SuspectSpoof</code><span>One or more checks have objected.</span></li><li class="st-alert"><code>ConfirmedSpoof</code><span>Fixes are rejected.</span></li><li class="st-good"><code>RecoveryAcquisition</code><span>The signal must behave for a while before it is trusted again.</span></li></ul>
+    </div>
+    <p class="fine">The equations are abridged. The full derivation and error budgets are in <a href="https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md">RFC-0001</a>.</p>
+  </div>
+</section>
 
-      <div class="sr-only" id="liveStatus" role="status"></div>
-      <fieldset class="controls" id="controls" aria-label="Sandbox controls" disabled>
-        <select id="scenarioSelect" aria-label="Scenario">
-          <option value="tunnel">Shindagha 60 s Tunnel Blackout</option>
-          <option value="marina">Dubai Marina Multipath Canyon</option>
-          <option value="teleport">5 km Coastal Teleport Spoof</option>
-          <option value="frogboil">3.5 m/s "Frog-Boil" Ramp Spoof</option>
-          <option value="jammer">Broadband RF Jammer</option>
-          <option value="highway">Clean Sheikh Zayed Rd Cruise</option>
+<!-- Detection layers -->
+<section class="sheet ink" id="checks">
+  <div class="wrap">
+    <div class="head">
+      <h2>Which check caught what.</h2>
+      <p class="lead">This table is filled in by your browser. It runs each drive through the engine and records which layer raised a flag, and after how many seconds. The simulated attacker fakes the radio readings as well as the position, as a real transmitter would disturb them.</p>
+    </div>
+    <p class="table-status" id="matrixStatus" role="status">The table fills in as you reach it.</p>
+    <div class="scroll" tabindex="0" role="region" aria-label="Detection layers by attack">
+      <table class="matrix" id="matrix">
+        <thead>
+          <tr>
+            <th scope="col">Layer</th>
+            <th scope="col" data-kind="teleport"><span class="long">Teleport</span><span class="short">Jump</span></th>
+            <th scope="col" data-kind="frogboil"><span class="long">Drag away</span><span class="short">Drag</span></th>
+            <th scope="col" data-kind="jammer"><span class="long">Jammer</span><span class="short">Jam</span></th>
+            <th scope="col" data-kind="marina"><span class="long">Glass towers</span><span class="short">Echo</span></th>
+            <th scope="col" data-kind="tunnel"><span class="long">Tunnel</span><span class="short">Dark</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr data-layer="0"><th scope="row"><b>0</b><span>Source and clock<small>mock locations, time jumps, impossible jumps</small></span></th><td></td><td></td><td></td><td></td><td></td></tr>
+          <tr data-layer="1"><th scope="row"><b>1</b><span>Radio<small>signal gain and strength, satellites fading together</small></span></th><td></td><td></td><td></td><td></td><td></td></tr>
+          <tr data-layer="2"><th scope="row"><b>2</b><span>Ranges<small>satellite measurements that disagree with each other</small></span></th><td></td><td></td><td></td><td></td><td></td></tr>
+          <tr data-layer="3"><th scope="row"><b>3</b><span>Filter surprise<small>a fix too far from where the car can be</small></span></th><td></td><td></td><td></td><td></td><td></td></tr>
+          <tr data-layer="4"><th scope="row"><b>4</b><span>Slow pull<small>GPS creeping away from a frozen physics shadow</small></span></th><td></td><td></td><td></td><td></td><td></td></tr>
+          <tr data-layer="5"><th scope="row"><b>5</b><span>Common sense<small>moving while parked, height against air pressure</small></span></th><td></td><td></td><td></td><td></td><td></td></tr>
+        </tbody>
+        <tfoot>
+          <tr><th scope="row">Verdict<small>layer 6 weighs the evidence</small></th><td></td><td></td><td></td><td></td><td></td></tr>
+        </tfoot>
+      </table>
+    </div>
+    <p class="fine matrix-note">A verdict of “Spoof” means the fixes were rejected. Tunnels and glass towers are not attacks, so a good result there is an empty column and no spoof verdict. <span id="quiet"></span></p>
+  </div>
+</section>
+
+<!-- Replay lab -->
+<section class="sheet surface" id="lab">
+  <div class="wrap">
+    <div class="head">
+      <h2>Replay it second by second.</h2>
+      <p class="lead">Scrub through a whole drive, inject a fault at any moment, and read exactly what the engine reported.</p>
+    </div>
+
+    <fieldset class="controls" id="controls" disabled>
+      <legend class="sr">Replay controls</legend>
+      <label class="sel"><span>Drive</span>
+        <select id="scenario">
+          <option value="tunnel">Shindagha tunnel, 60 s without GPS</option>
+          <option value="marina">Dubai Marina, echoes off towers</option>
+          <option value="teleport">5 km teleport spoof</option>
+          <option value="frogboil">Slow carry-off, 3.5 m/s</option>
+          <option value="jammer">Broadband jammer</option>
+          <option value="highway">Clean cruise on Sheikh Zayed Road</option>
         </select>
-        <button id="playBtn" class="primary">Play</button>
-        <button id="resetBtn">Reset</button>
-        <select id="speedSelect" aria-label="Speed">
-          <option value="1">1×</option>
-          <option value="4" selected>4×</option>
-          <option value="10">10×</option>
-        </select>
-        <div class="sep"></div>
-        <button id="injTeleport" aria-pressed="false">Inject +5 km Spoof</button>
-        <button id="injRamp" aria-pressed="false">Toggle Frog-Boil</button>
-        <button id="injDrop" aria-pressed="false">Drop Signal</button>
-      </fieldset>
-      <p class="note" id="scenarioNote"></p>
+      </label>
+      <label class="sel"><span>Speed</span>
+        <select id="speed"><option value="1">1×</option><option value="4" selected>4×</option><option value="10">10×</option></select>
+      </label>
+      <button type="button" class="ctl ctl-main" id="play">Play</button>
+      <button type="button" class="ctl" id="reset">Reset</button>
+      <span class="ctl-gap" aria-hidden="true"></span>
+      <button type="button" class="ctl ctl-inject" id="injTeleport" aria-pressed="false">Inject 5 km jump</button>
+      <button type="button" class="ctl ctl-inject" id="injRamp" aria-pressed="false">Start slow pull</button>
+      <button type="button" class="ctl ctl-inject" id="injDrop" aria-pressed="false">Cut the signal</button>
+    </fieldset>
+    <p class="scenario-note" id="scenarioNote"></p>
 
-      <div class="sandbox-grid">
-        <div class="card map-card">
-          <div class="canvas-wrap">
-            <canvas id="mapCanvas" role="img" aria-label="Map with the ground truth, the raw GNSS fixes, the fused track and its HPL ring. The values at the selected second are listed after the timeline."></canvas>
-            <div class="legend">
-              <span><i class="line dashed"></i>Ground Truth</span>
-              <span><i style="background:var(--raw)"></i>Raw GNSS</span>
-              <span><i class="line"></i>GekkZero Fused</span>
-              <span>Grid 100 m</span>
-              <span><i id="hplLegendDot" style="background:rgba(38,120,88,0.35);border:1px solid #267858"></i>HPL Ring<span id="hplHint" style="visibility:hidden"> (enlarged)</span></span>
-            </div>
-            <div class="hud-banner">
-              <span id="hudLeft">The sandbox is not available: it needs JavaScript.</span>
-              <span id="hudRight"></span>
-            </div>
-          </div>
-          <div class="scrubber">
-            <span class="mono" style="font-size:12px" id="timeLbl">0s</span>
-            <input id="scrub" type="range" min="0" max="110" value="0" step="1" aria-label="Timeline scrubber" disabled />
-            <span class="mono" style="font-size:12px" id="durLbl">110s</span>
-          </div>
+    <div class="lab">
+      <div class="plaque lab-map">
+        <div class="map-wrap">
+          <canvas id="map" role="img" aria-label="Top-down map with the real track, the raw GPS fixes, the engine’s track and its error radius. The values at the selected second are listed beside it."></canvas>
+          <ul class="legend">
+            <li><i class="l-truth"></i>Real track</li>
+            <li><i class="l-gps"></i>GPS fixes</li>
+            <li><i class="l-est"></i>GekkZero</li>
+            <li><i class="l-ring" id="ringSwatch"></i>Error radius<span id="ringHint" hidden> (enlarged)</span></li>
+            <li>Grid 100 m</li>
+          </ul>
+          <p class="hud" id="hud">Loading the engine…</p>
         </div>
-
-        <div class="card stats">
-          <div class="state-box" id="stateBox">
-            <div>
-              <div class="state-label">Integrity State</div>
-              <div class="state-value" id="stateVal">Uninit</div>
-            </div>
-            <div class="nav-mode">
-              <div class="state-label">Nav Mode</div>
-              <div style="font-weight:600;font-size:14px" id="navVal">Initializing</div>
-            </div>
-          </div>
-          <p class="note" id="stateNote"></p>
-
-          <div class="kpi-grid">
-            <div class="kpi"><div class="k">Error vs truth</div><div class="v" id="errVal">— m</div></div>
-            <div class="kpi"><div class="k">HPL (radius)</div><div class="v" id="hplVal">— m</div></div>
-            <div class="kpi"><div class="k">Heading (true)</div><div class="v" id="brgVal">—°</div></div>
-            <div class="kpi"><div class="k">Height over sea</div><div class="v" id="altVal">— m</div></div>
-          </div>
-          <p class="note">
-            HPL is the horizontal protection level: the engine expects the true position inside this radius. With an asterisk (<code>m*</code>) it is only an estimate, not a bound (<code>hpl_is_overbound = false</code>).
-          </p>
-
-          <div class="bar-wrap">
-            <div style="display:flex;justify-content:space-between;font-size:11px" class="mono">
-              <span style="color:var(--muted)">SPOOF SCORE (0–1)</span>
-              <span id="scoreVal" style="font-weight:600">—</span>
-            </div>
-            <div class="bar-track"><div class="bar-fill" id="scoreFill"></div></div>
-          </div>
-
-          <div>
-            <div class="state-label" style="margin-bottom:6px">Active Fault Flags (u64 bitmask)</div>
-            <div class="faults" id="faultsBox">—</div>
-          </div>
-
-          <p class="note">
-            Executes the real Rust <code>gekkzero_wasm.wasm</code> binary locally in-browser on simulated sensors (Dubai: <code>g = 9.7897 m/s²</code>, 45°C, 60% RH, geoid at <code>−33.7 m</code>). When the timeline starts, the car has been driving for 60 s, pulling away, turning and braking: that is how the engine finds how the phone is mounted. Real phones have more noise and vibration. No road map is used.
-          </p>
+        <div class="scrubber">
+          <output id="timeNow">0 s</output>
+          <input id="scrub" type="range" min="0" max="110" value="0" step="1" aria-label="Timeline" disabled>
+          <output id="timeEnd">110 s</output>
         </div>
       </div>
-    </section>
 
-    <!-- Section 2: Plain English + System Architecture -->
-    <section id="architecture">
-      <div class="sec-head">
+      <div class="plaque lab-read">
+        <div class="state-box">
+          <p class="mini">Integrity state</p>
+          <p class="state" id="stateVal">–</p>
+          <p class="state-mode" id="navVal">–</p>
+          <p class="state-note" id="stateNote"></p>
+        </div>
+        <dl class="kpis">
+          <div><dt>Error against truth</dt><dd id="errVal">–</dd></div>
+          <div><dt>Error radius (HPL)</dt><dd id="hplVal">–</dd></div>
+          <div><dt>Heading</dt><dd id="brgVal">–</dd></div>
+          <div><dt>Height above sea</dt><dd id="altVal">–</dd></div>
+        </dl>
+        <div class="score">
+          <p><span class="mini">Spoof score, 0 to 1</span><b id="scoreVal">–</b></p>
+          <div class="bar"><i id="scoreFill"></i></div>
+        </div>
         <div>
-          <div class="sec-kicker">Architecture &amp; Design</div>
-          <h2>Sits Underneath Any Map — Zero UI, Vendor-Neutral</h2>
+          <p class="mini">Fault flags raised</p>
+          <p class="flags" id="flags">–</p>
         </div>
-        <p class="sec-lead">
-          Apple Maps, Google Maps, MapLibre, Valhalla, drones, and ROS 2 robots can all consume the same deterministic 200-byte <code>PositionSolution</code> contract without changing renderers.
-        </p>
+        <p class="fine">An asterisk after the radius means the engine offers it as an estimate and does not vouch for it. Before second 0 the car has already driven for a minute, which is how the engine learns how the phone is mounted.</p>
       </div>
+    </div>
+    <p class="sr" id="live" role="status"></p>
+  </div>
+</section>
 
-      <div class="grid-3">
-        <div class="panel">
-          <span class="pill-badge">Tunnels &amp; Garages</span>
-          <h3>Seamless dead reckoning</h3>
-          <p>When concrete cuts satellite signals, GekkZero rides on IMU turns, accelerations, non-holonomic vehicle constraints, and median-filtered barometer pressure — its HPL ring growing all the while. At the exit it watches the returning signal for 6 s before it trusts its position again.</p>
-        </div>
-        <div class="panel">
-          <span class="pill-badge">Glass Canyons</span>
-          <h3>A wider ring, not a false alarm</h3>
-          <p>Reflections off glass skyscrapers scatter satellite timing. Instead of yelling “spoofing!” or pretending the fix is 3 m accurate, GekkZero shifts to <code>DegradedMultipath</code> and widens its HPL ring.</p>
-        </div>
-        <div class="panel">
-          <span class="pill-badge">RF Attacks</span>
-          <h3>Spoof-resistant cross-checks</h3>
-          <p>Teleports, broadband jammers, overpowering fake transmitters, clock jumps, and slow “frog-boil” carry-offs each leave traces that seven detection layers look for. While a signal is rejected, the position comes from the IMU and barometer alone.</p>
-        </div>
+<!-- Benchmarks -->
+<section class="sheet paper" id="benchmarks">
+  <div class="wrap">
+    <div class="head">
+      <h2>Nine drives you can rerun.</h2>
+      <p class="lead">Every number here comes from one command in the repository, with a fixed seed. Replays are identical bit for bit. These are simulated Dubai drives, not recordings from a real car.</p>
+    </div>
+
+    <div class="scroll" tabindex="0" role="region" aria-label="Benchmark results">
+      <table class="bench" id="bench">
+        <thead>
+          <tr><th scope="col">Drive</th><th scope="col" class="bar-col">Horizontal error: typical (solid) and worst (line)</th><th scope="col" class="n">RMS</th><th scope="col" class="n">Worst</th><th scope="col" class="n">Spoof found in</th><th scope="col" class="n">False spoof verdicts</th></tr>
+        </thead>
+        <tbody>
+          <tr data-rms="0.93" data-max="2.41"><th scope="row">Clean highway</th><td></td><td class="n">0.93 m</td><td class="n">2.41 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="1.36" data-max="2.71"><th scope="row">Marina towers</th><td></td><td class="n">1.36 m</td><td class="n">2.71 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="8.39" data-max="15.17"><th scope="row">60 s tunnel</th><td></td><td class="n">8.39 m</td><td class="n">15.17 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="6.21" data-max="16.65"><th scope="row">5 km teleport</th><td></td><td class="n">6.21 m</td><td class="n">16.65 m</td><td class="n">1.0 s</td><td class="n">0</td></tr>
+          <tr data-rms="5.38" data-max="15.27"><th scope="row">Slow carry-off</th><td></td><td class="n">5.38 m</td><td class="n">15.27 m</td><td class="n">1.0 s</td><td class="n">0</td></tr>
+          <tr data-rms="4.59" data-max="12.46"><th scope="row">Broadband jammer</th><td></td><td class="n">4.59 m</td><td class="n">12.46 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="0.80" data-max="3.27"><th scope="row">Stop-and-go</th><td></td><td class="n">0.80 m</td><td class="n">3.27 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="0.80" data-max="3.26"><th scope="row">Tilted phone</th><td></td><td class="n">0.80 m</td><td class="n">3.26 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="0.86" data-max="3.27"><th scope="row">App suspended 10 s</th><td></td><td class="n">0.86 m</td><td class="n">3.27 m</td><td class="n">–</td><td class="n">0</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="cmd"><code id="benchCmd">cargo run --release -p gekkzero-cli -- bench --verify-determinism</code><button type="button" class="copy" data-copy="benchCmd">Copy</button></div>
+  </div>
+</section>
+
+<!-- Build with it -->
+<section class="sheet ink" id="build">
+  <div class="wrap build">
+    <div class="head">
+      <h2>One core. Put it where you need it.</h2>
+      <p class="lead">The kernel is <code>no_std</code> Rust with no heap. Call it from Rust, from C or C++ through a fixed ABI, or from a browser as WebAssembly. Swift, Kotlin, Python and ROS 2 packages are not built yet.</p>
+      <ul class="crates">
+        <li><code>gekkzero-fusion</code><span>the engine</span></li>
+        <li><code>gekkzero-anti-spoof</code><span>the checks</span></li>
+        <li><code>gekkzero-ffi</code><span>C ABI</span></li>
+        <li><code>gekkzero-wasm</code><span>browser build</span></li>
+        <li><code>gekkzero-cli</code><span>bench and replay</span></li>
+        <li><code>gekkzero-graph</code><span>road tiles, not yet connected</span></li>
+      </ul>
+    </div>
+
+    <div class="code">
+      <div class="tabs" role="tablist" aria-label="Integration examples">
+        <button type="button" role="tab" id="tab-start" aria-controls="code-start" aria-selected="true">Start here</button>
+        <button type="button" role="tab" id="tab-rust" aria-controls="code-rust" aria-selected="false" tabindex="-1">Rust</button>
+        <button type="button" role="tab" id="tab-c" aria-controls="code-c" aria-selected="false" tabindex="-1">C</button>
+        <button type="button" role="tab" id="tab-replay" aria-controls="code-replay" aria-selected="false" tabindex="-1">Your own drive</button>
+        <button type="button" class="copy" id="copyTab">Copy</button>
       </div>
-
-      <div class="arch-card" role="region" tabindex="0" aria-label="Multi-rate execution architecture">
-        <svg viewBox="0 0 980 215" width="100%" role="img" aria-label="GekkZero multi-rate execution pipeline">
-          <defs>
-            <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 0 L 10 5 L 0 10 z" fill="#4c947d"/>
-            </marker>
-          </defs>
-          <!-- Column 1: OS -->
-          <rect x="12" y="20" width="160" height="175" rx="16" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-dasharray="4 4"/>
-          <text x="92" y="42" class="svg-muted" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">HOST OS PRODUCERS</text>
-          <rect x="28" y="56" width="128" height="32" rx="8" fill="#111111"/><text x="92" y="76" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">IMU + Die Temp</text>
-          <rect x="28" y="98" width="128" height="32" rx="8" fill="#111111"/><text x="92" y="118" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">Unfused Baro</text>
-          <rect x="28" y="140" width="128" height="32" rx="8" fill="#111111"/><text x="92" y="160" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">GNSS (PVT / Raw)</text>
-
-          <!-- Arrows to rings -->
-          <line x1="156" y1="72" x2="208" y2="72" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
-          <line x1="156" y1="114" x2="208" y2="114" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
-          <line x1="156" y1="156" x2="208" y2="156" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
-
-          <!-- Column 2: rtrb -->
-          <rect x="212" y="48" width="132" height="128" rx="14" fill="#267858" fill-opacity="0.1" stroke="#267858" stroke-opacity="0.45"/>
-          <text x="278" y="80" class="svg-brand" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600" text-anchor="middle">rtrb SPSC RINGS</text>
-          <text x="278" y="102" fill="currentColor" font-family="Outfit, sans-serif" font-size="12" text-anchor="middle">Wait-free bounded</text>
-          <text x="278" y="120" fill="currentColor" font-family="Outfit, sans-serif" font-size="12" text-anchor="middle">drain (64 / stream)</text>
-          <text x="278" y="146" class="svg-muted" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">CLOCK_BOOTTIME</text>
-
-          <line x1="344" y1="112" x2="386" y2="112" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
-
-          <!-- Column 3: RT Thread -->
-          <rect x="390" y="18" width="356" height="178" rx="18" fill="#111111" stroke="#2d2d2b"/>
-          <text x="568" y="40" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="10" font-weight="600" text-anchor="middle">SINGLE-OWNER 100 HZ RT THREAD · #![NO_STD] · 0 ALLOC</text>
-          <rect x="410" y="54" width="150" height="52" rx="10" fill="#1f1f1d" stroke="#363635"/>
-          <text x="485" y="77" fill="#fff" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">24-DoF FEJ-ESKF</text>
-          <text x="485" y="94" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Coning · Scull · NHC</text>
-          <rect x="576" y="54" width="150" height="52" rx="10" fill="#1f1f1d" stroke="#363635"/>
-          <text x="651" y="77" fill="#fff" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">Layers 0–6 &amp; FSM</text>
-          <text x="651" y="94" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">2D AGC · i128 Clock</text>
-          <rect x="410" y="120" width="150" height="52" rx="10" fill="#1f1f1d" stroke="#363635"/>
-          <text x="485" y="143" fill="#fff" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">Shadow + Baro</text>
-          <text x="485" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">L ≤ 24 s · Median-5</text>
-          <rect x="576" y="120" width="150" height="52" rx="10" fill="none" stroke="#5a5a56" stroke-dasharray="4 4"/>
-          <text x="651" y="143" fill="#a1a19d" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">Tier 3 Graph</text>
-          <text x="651" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Planned · not wired in</text>
-
-          <line x1="746" y1="112" x2="788" y2="112" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
-
-          <!-- Column 4: Outputs -->
-          <rect x="792" y="20" width="176" height="175" rx="16" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-dasharray="4 4"/>
-          <text x="880" y="42" class="svg-muted" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">BINDINGS &amp; HOSTS</text>
-          <rect x="808" y="56" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="76" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">C11 ABI (200 B)</text>
-          <rect x="808" y="98" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="118" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">WASM (45.7 KiB)</text>
-          <rect x="808" y="140" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Maps · ROS 2 · MAV</text>
-        </svg>
-      </div>
-    </section>
-
-    <!-- Section 3: Physics & Math -->
-    <section id="physics">
-      <div class="sec-head">
-        <div>
-          <div class="sec-kicker">Physics &amp; Mathematics</div>
-          <h2>First-Principles Estimation, Zero Shortcuts</h2>
-        </div>
-        <p class="sec-lead">
-          Canonical ENU world frame, FLU vehicle body frame (REP-103), Hamilton quaternions, and <code>libm</code> transcendentals for bit-exact determinism across <code>x86_64</code>, <code>aarch64</code>, and <code>wasm32</code>.
-        </p>
-      </div>
-
-      <div class="grid-2">
-        <div class="panel">
-          <h3>26-Nominal / 24-Error-DoF FEJ-ESKF</h3>
-          <p>Right-multiplicative attitude error with First-Estimates Jacobians, Joseph-form updates, and full 24×24 congruence reset on both <code>q<sub>np</sub></code> and <code>q<sub>vp</sub></code> so Schur-complement PSD is strictly preserved.</p>
-          <div class="eq">
-            Δv<sub>scull</sub> = (1/12) (Δθ<sub>k−1</sub> × Δv<sub>k</sub> + Δv<sub>k−1</sub> × Δθ<sub>k</sub>)<br/>
-            P ← (I − K H) P (I − K H)<sup>T</sup> + K R K<sup>T</sup><br/>
-            P ← G P G<sup>T</sup>, &nbsp; G<sub>θθ</sub> = I − ½ [δθ̂]<sub>×</sub>
-          </div>
-        </div>
-        <div class="panel">
-          <h3>Virtual-Temp Barometer &amp; Geoid</h3>
-          <p>Standard ISA (<code>8,434 m</code>) errs by <strong>13.0%</strong> in Dubai summer (45°C, 60% RH, <code>T<sub>v</sub> ≈ 52°C</code>). A 5-sample median precedes the <code>&gt; 60 Pa/s</code> blanking gate without mutating <code>P<sub>ref</sub></code>.</p>
-          <div class="eq">
-            H(T<sub>v</sub>) = (R<sub>d</sub> · T<sub>v</sub>) / g(φ, h) = 9,534 m<br/>
-            Δh = −H(T<sub>v</sub>) · ln(P<sub>med,5</sub> / P<sub>ref</sub>)<br/>
-            H<sub>MSL</sub> = h<sub>WGS84</sub> − N<sub>EGM2008</sub> &nbsp; (UAE ≈ −34 m)
-          </div>
-        </div>
-        <div class="panel">
-          <h3>Layers 0–6 Anti-Spoofing</h3>
-          <p>Prevents L1+L5 double-counting via a <code>layers_mask</code> bitmask, computes Android <code>GnssClock</code> deltas in exact <code>i128</code> (zero 256 ns <code>f64</code> ULP loss), and uses corrected nested BLUE solution separation.</p>
-          <div class="eq">
-            P<sub>Δ</sub> = P<sub>B</sub> − P<sub>A</sub> &nbsp; (never P<sub>A</sub> + P<sub>B</sub>)<br/>
-            t<sub>GNSS</sub> = TimeNanos − (FullBiasNanos + BiasNanos)<br/>
-            2D RF classifier: (ΔAGC, ΔC/N0, MAD)
-          </div>
-        </div>
-        <div class="panel">
-          <h3>Outage-Aware Recovery (Fixes Deadlock)</h3>
-          <p>After a 60 s tunnel, raw DR drift exceeds χ²(3) gates. GekkZero validates Doppler velocity, RF cleanliness, and incremental + cumulative displacement before re-anchoring — while covariance-bounding fix #1 against 1-frame jam hijacks.</p>
-          <div class="eq">
-            d<sub>fix1</sub> ≤ 4.5 σ<sub>p,2D</sub> + 3 σ<sub>h</sub> + 40 m<br/>
-            Dwell: 6 s tunnel · 15 → 120 s post-spoof<br/>
-            Baselines adapt strictly inside Nominal
-          </div>
-        </div>
-      </div>
-
-      <div class="honest-banner">
-        <strong>Honest Scope:</strong> GekkZero does <em>not</em> claim “100% spoof-proof” positioning on a single-antenna smartphone. Cold-starting inside a matched-power multi-constellation spoof bubble (especially on closed <code>PvtOnly</code> OSes like iOS that hide raw pseudoranges and AGC) is fundamentally unobservable in software. GekkZero surfaces that limitation directly via <code>hpl_m</code>, <code>vpl_m</code>, and <code>hpl_is_overbound</code>.
-      </div>
-    </section>
-
-    <!-- Section 4: Benchmark Scorecard -->
-    <section id="benchmarks">
-      <div class="sec-head">
-        <div>
-          <div class="sec-kicker">Reproducible Evaluation</div>
-          <h2>Verified Release Benchmark Scorecard</h2>
-        </div>
-        <p class="sec-lead">
-          <code>cargo run --release -p gekkzero-cli -- bench --verify-determinism</code> · <code>RawGnss</code> tier · <code>seed = 42</code> · <strong>0</strong> heap allocations over 100k ticks · Determinism: <span class="ok-txt">PASS</span>.
-        </p>
-      </div>
-
-      <div class="table-wrap" role="region" tabindex="0" aria-label="Benchmark scorecard">
-        <table>
-          <thead>
-            <tr>
-              <th>Scenario (Synthetic Dubai Trace)</th>
-              <th class="num">ATE 2D <span class="unit">(m)</span></th>
-              <th class="num">Max <span class="unit">(m)</span></th>
-              <th class="num">Tunnel Exit <span class="unit">(m)</span></th>
-              <th class="num">Spoof TTD <span class="unit">(s)</span></th>
-              <th class="num">FP Spoof</th>
-              <th>Jam / MP</th>
-              <th class="num">Tick p99 <span class="unit">(µs)</span></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><td><code>clean_highway</code></td><td class="num"><strong>0.93</strong></td><td class="num">2.41</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/-</td><td class="num">34.3</td></tr>
-            <tr><td><code>dubai_marina_multipath</code></td><td class="num"><strong>1.36</strong></td><td class="num">2.71</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/M</td><td class="num">33.1</td></tr>
-            <tr><td><code>shindagha_tunnel_60s</code> <em>(graph-free)</em></td><td class="num">8.39</td><td class="num">15.17</td><td class="num">13.9</td><td class="num">—</td><td class="num ok-txt">0</td><td>J/-</td><td class="num">26.8</td></tr>
-            <tr><td><code>spoof_teleport_5km</code></td><td class="num">6.21</td><td class="num">16.65</td><td class="num">—</td><td class="num"><strong>1.0</strong></td><td class="num ok-txt">0</td><td>-/-</td><td class="num">27.3</td></tr>
-            <tr><td><code>spoof_frog_boil_2mps</code> <em>(3.5 m/s ramp)</em></td><td class="num">5.38</td><td class="num">15.27</td><td class="num">—</td><td class="num"><strong>1.0</strong></td><td class="num ok-txt">0</td><td>-/-</td><td class="num">28.4</td></tr>
-            <tr><td><code>broadband_jammer</code></td><td class="num">4.59</td><td class="num">12.46</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>J/-</td><td class="num">27.9</td></tr>
-            <tr><td><code>urban_stop_and_go</code> <em>(engine finds the mounting)</em></td><td class="num"><strong>0.80</strong></td><td class="num">3.27</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/-</td><td class="num">36.3</td></tr>
-            <tr><td><code>urban_portrait_mount</code> <em>(tilted phone)</em></td><td class="num"><strong>0.80</strong></td><td class="num">3.26</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/-</td><td class="num">36.7</td></tr>
-            <tr><td><code>urban_app_suspended</code> <em>(no data for 10 s)</em></td><td class="num"><strong>0.86</strong></td><td class="num">3.27</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>J/-</td><td class="num">36.6</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="note">
-        All traces above are deterministic synthetic Dubai physics benchmarks. The sandbox runs its own drives, so its errors differ. The six highway drives tell the engine how the phone is mounted; the sandbox and the city drives (<code>urban_…</code>) let it find out. Next to come: real dual-phone RTK ground-truth recordings (<code>gekkzero-dubai-bench</code>). C11 ABI struct parity verified on both <code>aarch64-apple-darwin</code> and <code>x86_64-linux-gnu</code>: <code>ImuSample = 64 B</code> · <code>BaroSample = 24 B</code> · <code>GnssFix = 72 B</code> · <code>RawGnssSummary = 96 B</code> · <code>PositionSolution = 200 B</code>.
-      </p>
-    </section>
-
-    <!-- Section 5: Contribute & Cite -->
-    <section id="contribute">
-      <div class="sec-head">
-        <div>
-          <div class="sec-kicker">Open Source &amp; Community</div>
-          <h2>Build With Us — PRs &amp; Field Traces Welcome</h2>
-        </div>
-        <p class="sec-lead">
-          Incubated under <strong>GekkGo</strong> as a vendor-neutral open standard dual-licensed <code>Apache-2.0 OR MIT</code>. ODbL road-graph packs (<code>.ggtile</code>) stay strictly separated from proprietary sidecars.
-        </p>
-      </div>
-
-      <div class="grid-3">
-        <div class="panel">
-          <h3>Real-world .mcap traces</h3>
-          <p>Dual-phone iOS + Android drives through tunnels, glass canyons, interchanges, and spiral garages — plus public loaders for GSDC, UrbanNav, EuRoC MAV, IO-VNBD, and OxIOD.</p>
-        </div>
-        <div class="panel">
-          <h3>3D graph &amp; bindings</h3>
-          <p>OSM/Overture PBF ingestion in <code>gekkzero-graphc</code>, cryptographic <code>blake3</code> digests, <code>uniffi</code> Swift/Kotlin packages, Python wheels, and ROS 2 / MAVLink adapters.</p>
-        </div>
-        <div class="panel">
-          <h3>Adversarial verification</h3>
-          <p>Fuzzing / <code>proptest</code> on <code>.ggtile</code> &amp; C11 FFI decoders, isolated Layer 4 CUSUM calibration on real AR(1) canyon logs, and <code>s<sub>gz</sub></code> spiral-ramp gyro scale-factor ablations.</p>
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <div>
-          <div class="copy-row">
-            <span class="state-label">Quickstart</span>
-            <button class="copy-btn" data-copy="quickstartCode" aria-label="Copy quickstart commands">Copy</button>
-          </div>
-          <pre class="codebox" id="quickstartCode" role="region" tabindex="0" aria-label="Quickstart commands">git clone https://github.com/GekkGo/gekkzero.git
+<pre role="tabpanel" id="code-start" aria-labelledby="tab-start" tabindex="0"><code>git clone https://github.com/GekkGo/gekkzero.git
 cd gekkzero
 cargo test --workspace --exclude gekkzero-wasm --release
 cargo run --release -p gekkzero-cli -- bench --verify-determinism
-./demo/build.sh</pre>
-        </div>
-        <div>
-          <div class="copy-row">
-            <span class="state-label">Cite GekkZero (BibTeX)</span>
-            <button class="copy-btn" data-copy="bibCode" aria-label="Copy BibTeX entry">Copy</button>
-          </div>
-          <pre class="codebox" id="bibCode" role="region" tabindex="0" aria-label="BibTeX entry">@software{gekkzero2026,
-  title  = {GekkZero: Open-Source, Spoof-Resistant,
-            Zero-Alloc 6-DoF Positioning Engine},
-  author = {GekkGo Contributors},
-  year   = {2026},
-  url    = {https://github.com/GekkGo/gekkzero},
-  license = {Apache-2.0 OR MIT}
-}</pre>
-        </div>
-      </div>
-    </section>
-  </main>
+./demo/build.sh</code></pre>
+<pre role="tabpanel" id="code-rust" aria-labelledby="tab-rust" tabindex="0" hidden><code># Cargo.toml
+[dependencies]
+gekkzero-core   = { git = "https://github.com/GekkGo/gekkzero" }
+gekkzero-fusion = { git = "https://github.com/GekkGo/gekkzero" }
 
-  <footer class="site-footer">
-    <div class="footer-inner">
-      <div class="footer-top">
-        <a class="brand-link" href="#top">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="9.5" stroke="#ffffff" stroke-width="1.8"/>
-            <circle cx="12" cy="12" r="5" stroke="#79b99e" stroke-width="1.6"/>
-            <circle cx="12" cy="12" r="2" fill="#ffffff"/>
-          </svg>
-          <span>GekkZero</span>
-          <span class="brand-tag">by GekkGo</span>
-        </a>
-        <div class="footer-links">
-          <a href="#sandbox">Sandbox</a>
-          <a href="https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md" target="_blank" rel="noopener">RFC-0001</a>
-          <a href="https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contributing</a>
-          <a href="https://github.com/GekkGo/gekkzero/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
-          <a href="https://github.com/GekkGo/gekkzero/blob/main/GOVERNANCE.md" target="_blank" rel="noopener">Governance</a>
-          <a href="https://github.com/GekkGo/gekkzero" target="_blank" rel="noopener">GitHub</a>
-          <a href="https://gekkgo.com" target="_blank" rel="noopener">gekkgo.com</a>
-        </div>
-      </div>
-      <div class="footer-fine">
-        © 2026 GekkGo Contributors · Dual-licensed <strong>Apache-2.0 OR MIT</strong>. Compiled <code>.ggtile</code> road-graph packs remain physically separate under ODbL v1.0.
-        Interactive figures run a deterministic synthetic Dubai physics trace in local WebAssembly; the page has no telemetry and sends no location data. Its two web fonts are loaded from Google Fonts, so Google sees your IP address.
-        Apple Maps, CarPlay, Google Maps, Android, MapLibre, and ROS 2 are trademarks of their respective owners; GekkZero is an independent open-source positioning kernel.
-      </div>
+// main.rs
+use gekkzero_core::types::{ImuSample, SensorEvent};
+use gekkzero_fusion::{EngineConfig, GekkZeroEngine};
+
+let mut engine = GekkZeroEngine::new(EngineConfig::default());
+
+engine.push_event(SensorEvent::Imu(ImuSample {
+    mono_ns,
+    accel_mps2,
+    gyro_rad_s,
+    die_temp_c: f32::NAN,
+}));
+// ...push GNSS and barometer samples the same way
+
+let fix = engine.step(mono_ns);
+println!("{} {} ±{} m", fix.lat_deg, fix.lon_deg, fix.hpl_m);</code></pre>
+<pre role="tabpanel" id="code-c" aria-labelledby="tab-c" tabindex="0" hidden><code>#include "gekkzero.h"
+
+GekkZeroHandle *engine = gekkzero_engine_create(GEKKZERO_TIER_RAW_GNSS);
+GekkZeroPositionSolution sol;
+
+/* as samples arrive */
+gekkzero_engine_push_imu(engine, &amp;imu);
+gekkzero_engine_push_gnss(engine, &amp;fix);
+
+/* at your output rate */
+gekkzero_engine_step(engine, now_ns, &amp;sol);
+if (sol.integrity == GEKKZERO_INTEGRITY_CONFIRMED_SPOOF) {
+    /* warn the driver */
+}
+
+gekkzero_engine_destroy(engine);</code></pre>
+<pre role="tabpanel" id="code-replay" aria-labelledby="tab-replay" tabindex="0" hidden><code># one JSON object per sensor event, one per line
+cargo run --release -p gekkzero-cli -- record-mcap --events drive.jsonl --out drive.mcap
+
+# events and rate per sensor
+cargo run --release -p gekkzero-cli -- inspect-mcap drive.mcap
+
+# when the trust state changed, and why
+cargo run --release -p gekkzero-cli -- replay drive.mcap</code></pre>
     </div>
-  </footer>
+  </div>
+</section>
 
-  <script>
-    // Kept apart from the main script, and in old syntax, so that it also works in a browser
-    // that cannot parse the main script.
-    function sandboxFailed(reason) {
-      var text = "The sandbox is not available. " + reason;
-      document.getElementById("controls").disabled = true;
-      document.getElementById("scrub").disabled = true;
-      document.getElementById("wasmDot").style.background = "#dc2626";
-      document.getElementById("wasmStatus").textContent = "WASM error";
-      document.getElementById("stateVal").textContent = "Unavailable";
-      ["navVal", "errVal", "hplVal", "brgVal", "altVal", "scoreVal", "faultsBox"].forEach(function (id) {
-        document.getElementById(id).textContent = "—";
-      });
-      document.getElementById("stateNote").textContent = "";
-      document.getElementById("hudLeft").textContent = text;
-      document.getElementById("hudRight").textContent = "";
-      document.getElementById("liveStatus").textContent = text;
-    }
-    document.getElementById("hudLeft").textContent = "Loading the engine…";
-    document.getElementById("wasmStatus").textContent = "Loading WASM…";
-    window.addEventListener("error", function (e) {
-      // `error` is null for harmless notices such as "ResizeObserver loop".
-      if (!e.error) return;
-      sandboxFailed(e.error instanceof SyntaxError ? "This browser is too old for it." : "It stopped: " + e.error.message + ". Reload to start again.");
-    });
-  </script>
-  <script>
-    const STATES = ["Uninit","Nominal","DegradedMultipath","JammedDenied","SuspectSpoof","ConfirmedSpoof","RecoveryAcquisition"];
-    const MODES  = ["Initializing","GnssAided","DeadReckoningTunnel","DeadReckoningFree","MultiHypothesisFork","StationaryZupt"];
-    const FAULTS = [
-      "MOCK_LOCATION","OSNMA_FAIL","UTC_TIME_JUMP","CLOCK_JUMP","RF_BROADBAND_JAM","RF_CW_JAM",
-      "RF_OVERPOWER_SPOOF","RF_CROSS_SV_CORR","RAIM_CHI2","SOL_SEP_DIV","RAIM_SYNTH_LOW",
-      "NIS_POS_GATE","NIS_VEL_GATE","SHADOW_CUSUM_RAMP","IMU_BIAS_POISON","SPEC_FORCE_MISMATCH",
-      "GYRO_COURSE_MISMATCH","ZUPT_CONFLICT","BARO_VERT_MISMATCH","TELEPORT_VELOCITY",
-      "CELL_WIFI_CONFLICT","GRAPH_IMPLAUSIBLE"
-    ];
-    const STATE_COLOR = {
-      Uninit: "#71717a", Nominal: "#267858", DegradedMultipath: "#b45309",
-      JammedDenied: "#4f46e5", SuspectSpoof: "#c2410c", ConfirmedSpoof: "#dc2626",
-      RecoveryAcquisition: "#0369a1"
-    };
-    const STATE_COLOR_DARK = {
-      Uninit: "#a1a1aa", Nominal: "#79b99e", DegradedMultipath: "#f59e0b",
-      JammedDenied: "#818cf8", SuspectSpoof: "#fb923c", ConfirmedSpoof: "#f87171",
-      RecoveryAcquisition: "#38bdf8"
-    };
+<!-- Where it stands -->
+<section class="sheet surface" id="status">
+  <div class="wrap">
+    <div class="head">
+      <h2>Where it stands.</h2>
+      <p class="lead">It is version 0.2. This is what you can rely on today, and what you cannot.</p>
+    </div>
+    <div class="cols">
+      <article class="plaque">
+        <p class="tagline tag-good">Works today</p>
+        <ul class="checks">
+          <li>Keeps a position through tunnels and jamming, with an error radius that widens as doubt grows</li>
+          <li>Finds out how the phone is mounted while you drive</li>
+          <li>Rejects teleports and slow carry-offs in the simulated drives</li>
+          <li>Rust library, C ABI, WebAssembly build and a replay tool</li>
+          <li>Road map tiles and a road matcher, as a separate library</li>
+        </ul>
+      </article>
+      <article class="plaque">
+        <p class="tagline tag-warn">Next</p>
+        <ul class="checks">
+          <li>Recordings from real phones in real cars</li>
+          <li>Connecting the road matcher to the engine</li>
+          <li>A tile compiler for whole cities from OpenStreetMap and Overture</li>
+          <li>Swift and Kotlin packages, Python wheels</li>
+          <li>ROS 2 and MAVLink adapters</li>
+        </ul>
+      </article>
+      <article class="plaque plaque-ink">
+        <p class="tagline tag-bad">Know before you ship</p>
+        <ul class="checks">
+          <li>Nothing has been tested on recorded drives yet</li>
+          <li>No software can make a single-antenna phone spoof-proof</li>
+          <li>A slow enough false signal can go unnoticed</li>
+          <li>False alarms can still happen, for example on a ferry the app did not report</li>
+          <li>It is not certified for any safety-critical use</li>
+        </ul>
+      </article>
+    </div>
+  </div>
+</section>
 
-    const STATE_TEXT = {
-      Uninit: "Waiting for a first usable fix.",
-      Nominal: "GNSS position and velocity are in use.",
-      DegradedMultipath: "GNSS is in use, but it looks like reflections, so the HPL is widened.",
-      JammedDenied: "No usable GNSS, because of jamming or because no signal arrives. The position comes from the IMU and barometer.",
-      SuspectSpoof: "GNSS contradicts the other checks and is not used for now.",
-      ConfirmedSpoof: "GNSS is rejected as spoofed. The position comes from the IMU and barometer.",
-      RecoveryAcquisition: "GNSS is back on probation: its velocity is used, its position not yet."
-    };
-    // `from` and `to` are the seconds at which the fault starts and ends; `text` is what the page
-    // tells the reader to expect, so it has to match what the engine does.
-    const SCENARIOS = {
-      tunnel: { dur: 110, from: 20, to: 80, text: "No GNSS signal reaches the car from 20 s to 80 s. Expect Nominal → JammedDenied → RecoveryAcquisition → Nominal." },
-      marina: { dur: 75, from: 15, to: 55, text: "Reflections scatter the fixes by 18 m per axis from 15 s to 55 s. Expect Nominal → DegradedMultipath → Nominal." },
-      teleport: { dur: 75, from: 25, to: 55, text: "The fixes jump 5 km east and 2 km north from 25 s to 55 s. Expect Nominal → ConfirmedSpoof → RecoveryAcquisition → Nominal." },
-      frogboil: { dur: 75, from: 20, to: 55, text: "The fixes creep away at 3.5 m/s from 20 s to 55 s. Expect Nominal → SuspectSpoof → ConfirmedSpoof → RecoveryAcquisition → Nominal." },
-      jammer: { dur: 75, from: 20, to: 50, text: "Noise drowns the signal and no fix arrives from 20 s to 50 s. Expect Nominal → JammedDenied → RecoveryAcquisition → Nominal." },
-      highway: { dur: 75, text: "The signal is clean all the way. Expect Nominal throughout." }
-    };
+<!-- Community -->
+<section class="sheet paper" id="community">
+  <div class="wrap">
+    <div class="head">
+      <h2>Contribute drive data. Review the math.</h2>
+      <p class="lead">GekkZero is built in the open under GekkGo, with no lock to any map or phone vendor. The most useful thing you can send today is a recording of a real drive.</p>
+    </div>
+    <ul class="ways">
+      <li><a href="https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md#recording-a-trace"><h3>Record a drive</h3><p>Tunnels, parking ramps, interchanges, tower canyons. Start and stop away from home.</p><span>How to record</span></a></li>
+      <li><a href="https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md#good-first-contributions"><h3>Pick a first task</h3><p>Dataset loaders, bindings, fuzz tests, a finer height model.</p><span>Good first contributions</span></a></li>
+      <li><a href="https://github.com/GekkGo/gekkzero/blob/main/SECURITY.md"><h3>Report a vulnerability</h3><p>Please report it privately, so it can be fixed before it is published.</p><span>Security policy</span></a></li>
+      <li><a href="https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md"><h3>Design rationale</h3><p>RFC-0001 sets out the math, the platform limits and the drift budgets.</p><span>Read RFC-0001</span></a></li>
+    </ul>
 
-    const ORIGIN_LAT = 25.20, ORIGIN_LON = 55.27, ORIGIN_ALT = -17.2;
-    const M_PER_DEG_LAT = 110775.87;
-    const M_PER_DEG_LON = 100786.06;
-    const G_DXB = 9.7897;
-    const BARO_H_SCALE_M = 9534.33; // virtual-temp scale height @ 45°C, 60% RH, g = 9.7897 m/s²
+    <div class="cite">
+      <div>
+        <h3>Cite GekkZero</h3>
+        <p>For papers and reports.</p>
+        <button type="button" class="copy copy-dark" data-copy="bib">Copy BibTeX</button>
+      </div>
+<pre id="bib" tabindex="0"><code>@software{gekkzero2026,
+  title   = {GekkZero: Open-Source, Spoof-Resistant,
+             Zero-Alloc 6-DoF Positioning Engine},
+  author  = {GekkGo Contributors},
+  year    = {2026},
+  url     = {https://github.com/GekkGo/gekkzero},
+  license = {Apache-2.0 OR MIT}
+}</code></pre>
+    </div>
+  </div>
+</section>
+</main>
 
-    const FAR_M = 1000;
-    const LEAD_IN_S = 60, LEAD_IN_TURN = Math.PI / 2;
+<footer class="footer">
+  <div class="wrap">
+    <div class="foot-hero">
+      <p class="wordmark">GekkZero</p>
+      <div class="mascot"><img src="brand/gekk-peek.svg" alt="Gekk, the GekkGo gecko" width="260" height="274" loading="lazy"><span aria-hidden="true">Zero</span></div>
+    </div>
+    <div class="foot-cols">
+      <div><p class="mini">Project</p><a href="https://github.com/GekkGo/gekkzero">Source code</a><a href="https://github.com/GekkGo/gekkzero/blob/main/CHANGELOG.md">Changelog</a><a href="https://github.com/GekkGo/gekkzero/issues">Issues</a></div>
+      <div><p class="mini">Docs</p><a href="https://github.com/GekkGo/gekkzero/blob/main/README.md">README</a><a href="https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md">RFC-0001</a><a href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-ffi/include/gekkzero.h">C header</a></div>
+      <div><p class="mini">Community</p><a href="https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/GekkGo/gekkzero/blob/main/GOVERNANCE.md">Governance</a><a href="https://github.com/GekkGo/gekkzero/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></div>
+      <div><p class="mini">GekkGo</p><a href="https://gekkgo.com">gekkgo.com</a><a href="https://maps.gekkgo.com">GekkGo Maps</a><a href="https://github.com/GekkGo">GitHub</a></div>
+    </div>
+    <p class="legal">© 2026 GekkGo Contributors. Code is dual-licensed Apache-2.0 or MIT. Road-map tiles built from OpenStreetMap or Overture data stay separate under ODbL. The GekkGo name, logo and Gekk belong to GekkGo. This page sends no telemetry and never asks for your location. 3D drawing by three.js (MIT).</p>
+  </div>
+</footer>
 
-    let wasm = null;
-    let sim = null;
-    let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
-    let announced = "";
-    let lastTickMs = 0;
-    let rafId = null;
-    let scrubTarget = null;
-    const INJECT_BUTTONS = { teleport: "injTeleport", ramp: "injRamp", drop: "injDrop" };
-    const $ = (id) => document.getElementById(id);
-    const announce = (text) => { $("liveStatus").textContent = text; };
-
-    function isDark() {
-      return document.documentElement.getAttribute("data-theme") === "dark";
-    }
-    function stateName(st) {
-      return STATES[st] || `State ${st}`;
-    }
-    function stateColorForTheme(stName) {
-      return (isDark() ? STATE_COLOR_DARK : STATE_COLOR)[stName] || (isDark() ? "#eaeae7" : "#101010");
-    }
-
-    function enuToLla(x, y, z) {
-      return [ORIGIN_LAT + y / M_PER_DEG_LAT, ORIGIN_LON + x / M_PER_DEG_LON, ORIGIN_ALT + z];
-    }
-    function llaToEnu(lat, lon) {
-      return [(lon - ORIGIN_LON) * M_PER_DEG_LON, (lat - ORIGIN_LAT) * M_PER_DEG_LAT];
-    }
-    function mulberry32(a) {
-      return () => {
-        a |= 0; a = a + 0x6D2B79F5 | 0;
-        let t = Math.imul(a ^ a >>> 15, 1 | a);
-        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-        return ((t ^ t >>> 14) >>> 0) / 4294967296;
-      };
-    }
-    function randn(rng) {
-      const u1 = Math.max(1e-7, rng()), u2 = rng();
-      return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
-    }
-    // Manual injections in force at second `t`: the latest change made at or before it.
-    function injectionAt(t) {
-      return sim.changes.filter((c) => c.t <= t).pop();
-    }
-    function anyInjection(inj) {
-      return Object.keys(INJECT_BUTTONS).some((k) => inj[k]);
-    }
-    function atEnd() {
-      return sim.displayT >= sim.dur;
-    }
-    function syncControls() {
-      $("playBtn").textContent = atEnd() ? "Replay" : playing ? "Pause" : "Play";
-      const inj = injectionAt(sim.displayT + 1);
-      for (const [key, id] of Object.entries(INJECT_BUTTONS)) {
-        $(id).setAttribute("aria-pressed", String(inj[key]));
-      }
-    }
-    function scheduleLoop() {
-      if (rafId === null && playing && sim && !atEnd()) {
-        rafId = requestAnimationFrame(loop);
-      }
-    }
-    function stopLoop() {
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-    }
-
-    function monoNsAt(t) {
-      return BigInt(t + LEAD_IN_S + 1) * 1_000_000_000n;
-    }
-
-    // Speed and turn rate during the seconds before the timeline starts: away from a red light,
-    // round a corner, slow down, speed up again. From that the engine finds how the phone is mounted.
-    function leadIn(t) {
-      const ramp = (from, to) => { const u = Math.max(0, Math.min(1, (t - from) / (to - from))); return u * u * (3 - 2 * u); };
-      const speed = 14 * ramp(-56, -46) - 6 * ramp(-36, -31) + 12 * ramp(-20, -8);
-      const yawRate = (LEAD_IN_TURN / 5) * (ramp(-31, -29) - ramp(-26, -24));
-      return [speed, yawRate];
-    }
-
-    function pushImuAndBaro(t, monoNs, emitBaro) {
-      const { kind, rng } = sim;
-      const dt = 0.01;
-      const [speed, yawRate] = t < 0 ? leadIn(t)
-        : [20.0 + 2.5 * Math.sin(t * 0.09), (kind === "tunnel" && t > 25 && t < 70) ? 0.02 * Math.sin(t * 0.2) : 0.035 * Math.sin(t * 0.12)];
-      const zTarget = (kind === "tunnel" && t >= 20 && t <= 80) ? -9 * (1 - Math.cos(2 * Math.PI * (t - 20) / 60)) : 0;
-      const vz = Math.max(-3, Math.min(3, (zTarget - sim.z) / dt));
-      sim.yaw += yawRate * dt;
-      sim.vx = speed * Math.cos(sim.yaw);
-      sim.vy = speed * Math.sin(sim.yaw);
-      const axW = (sim.vx - sim.prevVx) / dt;
-      const ayW = (sim.vy - sim.prevVy) / dt;
-      const azW = (vz - sim.prevVz) / dt;
-      const dYaw = (sim.yaw - sim.prevYaw) / dt;
-      sim.x += sim.vx * dt; sim.y += sim.vy * dt; sim.z += vz * dt;
-      sim.prevVx = sim.vx; sim.prevVy = sim.vy; sim.prevVz = vz; sim.prevYaw = sim.yaw;
-
-      // The phone is fixed in the car, so on the tunnel ramps it pitches with the road.
-      const pitch = speed > 1 ? Math.atan2(vz, speed) : 0;
-      const dPitch = (pitch - sim.prevPitch) / dt;
-      sim.prevPitch = pitch;
-      const c = Math.cos(sim.yaw), s = Math.sin(sim.yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
-      const ahead = c * axW + s * ayW, up = azW + G_DXB;
-      const axP = cp * ahead + sp * up + 0.03 + 0.04 * randn(rng);
-      const ayP = -s * axW + c * ayW - 0.02 + 0.04 * randn(rng);
-      const azP = cp * up - sp * ahead + 0.01 + 0.04 * randn(rng);
-      const gxP = sp * dYaw + 0.001 + 0.002 * randn(rng);
-      const gyP = -dPitch - 0.001 + 0.002 * randn(rng);
-      const gzP = cp * dYaw + 0.0008 + 0.002 * randn(rng);
-      const dieTemp = 45.0 - 25.0 * Math.min(1, Math.max(0, t) / sim.dur);
-      wasm.gekkzero_push_imu(monoNs, axP, ayP, azP, gxP, gyP, gzP, dieTemp);
-      if (emitBaro) {
-        const p = 101050 * Math.exp(-sim.z / BARO_H_SCALE_M) + 2.0 * randn(rng);
-        wasm.gekkzero_push_baro(monoNs, p, 45.0, 60.0);
-      }
-    }
-
-    function initSim() {
-      const kind = document.getElementById("scenarioSelect").value;
-      const { dur } = SCENARIOS[kind];
-      wasm.gekkzero_init(1); // RawGnss tier
-      sim = {
-        kind, dur, tSec: -LEAD_IN_S, rng: mulberry32(42),
-        x: 0, y: 0, z: 0, yaw: 0.25 - LEAD_IN_TURN, vx: 0, vy: 0,
-        prevVx: 0, prevVy: 0, prevVz: 0, prevYaw: 0.25 - LEAD_IN_TURN, prevPitch: 0,
-        rampOffX: 0,
-        gt: [], raw: [], est: [], sols: [], displayT: 0,
-        changes: [{ t: -LEAD_IN_S, teleport: false, ramp: false, drop: false }],
-      };
-      document.getElementById("scrub").max = dur;
-      document.getElementById("durLbl").textContent = dur + "s";
-      pushImuAndBaro(-LEAD_IN_S, monoNsAt(-LEAD_IN_S), true);
-    }
-
-    function restart() {
-      initSim();
-      showSecond(0);
-      lastTickMs = 0;
-      scheduleLoop();
-    }
-
-    // Shows second `t`, simulating only the seconds that have not run yet.
-    function showSecond(t) {
-      while (sim.tSec <= t) stepOneSecond();
-      sim.displayT = t;
-      render();
-    }
-
-    // An injection starts at the next second. Seconds already shown keep the inputs they ran
-    // with; anything simulated after the displayed second is run again.
-    function toggleInjection(key) {
-      if (atEnd()) {
-        $("hudLeft").textContent = "Run finished: scrub back or replay to inject";
-        announce($("hudLeft").textContent);
-        return;
-      }
-      const shown = sim.displayT, t = shown + 1;
-      const next = { ...injectionAt(t), t };
-      next[key] = !next[key];
-      // There is one fix per second, so it is either teleported or ramped.
-      if (next[key] && key === "teleport") next.ramp = false;
-      if (next[key] && key === "ramp") next.teleport = false;
-      const changes = sim.changes.filter((c) => c.t < t).concat(next);
-      if (sim.tSec > t) initSim();
-      sim.changes = changes;
-      showSecond(shown);
-      announce(`${$(INJECT_BUTTONS[key]).textContent}: ${next[key] ? "on" : "off"} from ${t} s`);
-    }
-
-    function stepOneSecond() {
-      if (!wasm || !sim || sim.tSec > sim.dur) return;
-      const { kind, rng } = sim;
-      const t = sim.tSec;
-      const inj = injectionAt(t);
-      const monoNs = monoNsAt(t);
-      const tStart = performance.now();
-
-      const fault = t >= SCENARIOS[kind].from && t <= SCENARIOS[kind].to;
-      const autoTunnel = kind === "tunnel" && fault;
-      const autoJam    = kind === "jammer" && fault;
-      const autoMp     = kind === "marina" && fault;
-      const autoTel    = kind === "teleport" && fault;
-      const autoRamp   = kind === "frogboil" && fault;
-
-      let fix = null;
-      if (autoJam) {
-        wasm.gekkzero_push_raw_gnss(monoNs, 22.0, 1, -13.0, 1.5, NaN, NaN, 0, NaN, 0);
-      } else if (autoTunnel || inj.drop) {
-        // Nothing arrives, not even a report about the radio.
-      } else {
-        let gx = sim.x + 1.5 * randn(rng), gy = sim.y + 1.5 * randn(rng), gz = sim.z + 2.5 * randn(rng);
-        let gvx = sim.vx + 0.2 * randn(rng), gvy = sim.vy + 0.2 * randn(rng);
-        let hAcc = 3.0, agc = 34.0 + 0.3 * randn(rng), cn0 = 0.2 * randn(rng), mad = 4.5, corr = 0.15, raim = 4.5, sep = 1.2, extDt = NaN;
-
-        if (autoMp) {
-          agc = 34.8; cn0 = -6.5; mad = 6.2; raim = 32.0; hAcc = 12.0;
-          gx = sim.x + 18 * randn(rng); gy = sim.y + 18 * randn(rng);
-        }
-        if (inj.teleport || autoTel) {
-          gx = sim.x + 5000; gy = sim.y + 2000; agc = 31.2; cn0 = 4.0; mad = 1.0; corr = 0.94; extDt = 8.0;
-        } else if (inj.ramp || autoRamp) {
-          sim.rampOffX += 3.5;
-          gx = sim.x + sim.rampOffX; gvx = sim.vx + 3.5;
-          agc = 32.0; cn0 = 2.5; mad = 1.4; corr = 0.91; sep = 34.0;
-        } else {
-          sim.rampOffX = 0;
-        }
-
-        const [lat, lon, alt] = enuToLla(gx, gy, gz);
-        wasm.gekkzero_push_raw_gnss(monoNs, agc, 1, cn0, mad, corr, raim, 6, sep, 11);
-        wasm.gekkzero_push_gnss(monoNs, lat, lon, alt, hAcc, gvx, gvy, 0, 1, 0, extDt);
-        fix = [gx, gy];
-      }
-
-      wasm.gekkzero_step(monoNs);
-      const [ex, ey] = llaToEnu(wasm.gekkzero_last_lat(), wasm.gekkzero_last_lon());
-      const st = wasm.gekkzero_last_integrity();
-      const nm = wasm.gekkzero_last_nav_mode();
-      const hpl = wasm.gekkzero_last_hpl();
-      const hplOverbound = wasm.gekkzero_last_hpl_overbound() !== 0;
-      const score = wasm.gekkzero_last_spoof_score();
-      const altMsl = wasm.gekkzero_last_alt_msl();
-      const brg = wasm.gekkzero_last_bearing_deg();
-      const fl = (BigInt(wasm.gekkzero_last_fault_hi() >>> 0) << 32n) | BigInt(wasm.gekkzero_last_fault_lo() >>> 0);
-      const err = Math.hypot(ex - sim.x, ey - sim.y);
-      const none = { hpl: NaN, altMsl: NaN, brg: NaN, err: NaN };
-      const sol = { st, nm, hpl, hplOverbound, score, altMsl, brg, fl, err, jam: autoJam, ...(st === 0 ? none : {}) };
-      if (t >= 0) {
-        sim.gt.push([sim.x, sim.y]);
-        sim.raw.push(fix);
-        sim.est.push(st === 0 ? [NaN, NaN, st, NaN] : [ex, ey, st, hpl]); // no position before the first fix
-        sim.sols.push(sol);
-      }
-
-      let ticks = 0;
-      if (t < sim.dur) {
-        for (let k = 1; k <= 100; k++) {
-          const tickT = t + k * 0.01;
-          const tickNs = monoNs + BigInt(k) * 10_000_000n;
-          pushImuAndBaro(tickT, tickNs, k % 10 === 0);
-        }
-        ticks = 100;
-      }
-      sol.tickUs = ticks ? (performance.now() - tStart) * 1000 / ticks : NaN; // no ticks after the last second
-      sim.tSec = t + 1;
-    }
-
-    function fmtNum(val, digits, suffix) {
-      return Number.isFinite(val) ? val.toFixed(digits) + suffix : "—";
-    }
-
-    // Text first: its height decides how much of the map is free.
-    function render() {
-      if (!sim || $("controls").disabled) return; // not started, or failed
-      showStatus();
-      drawMap();
-    }
-
-    function showStatus() {
-      const n = sim.displayT + 1;
-      const s = sim.sols[sim.displayT];
-      const stName = stateName(s.st);
-      const col = stateColorForTheme(stName);
-      const safeScore = Number.isFinite(s.score) ? Math.max(0, Math.min(1, s.score)) : 0;
-      const modeName = MODES[s.nm] || `Mode ${s.nm}`;
-      document.getElementById("stateVal").textContent = stName;
-      document.getElementById("stateVal").style.color = col;
-      $("stateNote").textContent = STATE_TEXT[stName] || "";
-      document.getElementById("stateBox").style.borderColor = col + "66";
-      document.getElementById("navVal").textContent = modeName;
-      document.getElementById("errVal").textContent = fmtNum(s.err, 1, " m");
-      document.getElementById("hplVal").textContent = fmtNum(s.hpl, 1, s.hplOverbound ? " m" : " m*");
-      document.getElementById("brgVal").textContent = fmtNum(Math.round(s.brg) % 360, 0, "°");
-      document.getElementById("altVal").textContent = fmtNum(s.altMsl, 1, " m");
-      document.getElementById("scoreVal").textContent = safeScore.toFixed(2);
-      const fill = document.getElementById("scoreFill");
-      fill.style.width = Math.round(safeScore * 100) + "%";
-      fill.style.background = safeScore > 0.6 ? "#dc2626" : safeScore > 0.35 ? "#d97706" : stateColorForTheme("Nominal");
-      const overrides = [];
-      const now = injectionAt(sim.displayT), next = injectionAt(n);
-      if (next.teleport) overrides.push("MAN:SPOOF");
-      if (next.ramp) overrides.push("MAN:RAMP");
-      if (next.drop) overrides.push("MAN:DROP");
-      const pending = Object.keys(INJECT_BUTTONS).some((k) => now[k] !== next[k]);
-      if (pending && !overrides.length) overrides.push("MAN:OFF");
-      const overrideSuffix = overrides.length ? ` · ${overrides.join("+")}${pending ? ` from t = ${n}s` : ""}` : "";
-      const fix = sim.raw[sim.displayT], truth = sim.gt[sim.displayT];
-      const rawOff = fix ? Math.hypot(fix[0] - truth[0], fix[1] - truth[1]) : 0;
-      const rawText = !fix ? (s.jam ? "JAMMED" : "BLACKOUT") : rawOff >= FAR_M ? `${(rawOff / 1000).toFixed(1)} km off the map` : "ON";
-      document.getElementById("hudLeft").textContent = `t = ${sim.displayT}s · ${sim.kind} · Raw ${rawText}${overrideSuffix}`;
-      $("scenarioNote").textContent = sim.changes.some((c) => c.t <= n && anyInjection(c))
-        ? "You injected a fault, so this run no longer follows its script. The panel explains each state as it comes up."
-        : SCENARIOS[sim.kind].text;
-      document.getElementById("hudRight").textContent = `Loop tick avg (incl. JS): ${fmtNum(s.tickUs, 1, " µs")}`;
-      document.getElementById("scrub").value = String(sim.displayT);
-      $("scrub").setAttribute("aria-valuetext", `${sim.displayT} s, ${stName}`);
-      document.getElementById("timeLbl").textContent = sim.displayT + "s";
-      if (stName !== announced) announce(`${sim.displayT} s: ${stName}. ${$("stateNote").textContent}`);
-      announced = stName;
-      syncControls();
-
-      const faultsBox = document.getElementById("faultsBox");
-      const chipNodes = [];
-      for (let b = 0; b < 64; b++) {
-        if ((s.fl & (1n << BigInt(b))) !== 0n) {
-          const span = document.createElement("span");
-          span.className = "chip";
-          span.textContent = FAULTS[b] || `BIT_${b}`;
-          chipNodes.push(span);
-        }
-      }
-      if (chipNodes.length) {
-        faultsBox.replaceChildren(...chipNodes);
-      } else {
-        faultsBox.textContent = "None raised.";
-      }
-    }
-
-    function drawMap() {
-      const n = sim.displayT + 1;
-      const gt = sim.gt.slice(0, n), raw = sim.raw.slice(0, n), est = sim.est.slice(0, n);
-      const canvas = document.getElementById("mapCanvas");
-      const dpr = window.devicePixelRatio || 1;
-      const w = canvas.clientWidth, h = canvas.clientHeight;
-      if (w <= 0 || h <= 0) return;
-      const bw = Math.round(w * dpr), bh = Math.round(h * dpr);
-      if (canvas.width !== bw || canvas.height !== bh) {
-        canvas.width = bw; canvas.height = bh;
-      }
-      const ctx = canvas.getContext("2d");
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
-
-      const cs = getComputedStyle(document.documentElement);
-      const gridColor = cs.getPropertyValue("--grid-line").trim() || "#ebebe8";
-      const fusedColor = isDark() ? "#eaeae7" : "#101010";
-      const trackColor = cs.getPropertyValue("--track").trim(), rawColor = cs.getPropertyValue("--raw").trim();
-      const puckCore = isDark() ? "#111111" : "#ffffff";
-
-      const lastE = est[n - 1];
-      const hasPos = Number.isFinite(lastE[0]) && Number.isFinite(lastE[1]);
-      const [safeEx, safeEy] = hasPos ? lastE : gt[n - 1];
-      const hpl = Number.isFinite(lastE[3]) ? lastE[3] : 0;
-      const lastHplPad = hpl + 20;
-      // Fixes close to the road count for the view; one teleported kilometres away does not.
-      const nearRaw = raw.filter((r, i) => r && Math.hypot(r[0] - gt[i][0], r[1] - gt[i][1]) < FAR_M);
-      const pts = gt.concat(est.map(e => [e[0], e[1]]), nearRaw);
-      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (const [px, py] of pts) {
-        if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
-        if (px < minX) minX = px; if (px > maxX) maxX = px;
-        if (py < minY) minY = py; if (py > maxY) maxY = py;
-      }
-      minX = Math.min(minX, safeEx - lastHplPad);
-      maxX = Math.max(maxX, safeEx + lastHplPad);
-      minY = Math.min(minY, safeEy - lastHplPad);
-      maxY = Math.max(maxY, safeEy + lastHplPad);
-      const padM = 48;
-      const spanX = Math.max(240, maxX - minX + padM * 2);
-      const spanY = Math.max(180, maxY - minY + padM * 2);
-      // Keep the track and the ring between the legend and the status line.
-      const legend = document.querySelector(".legend"), hud = document.querySelector(".hud-banner");
-      const top = legend.offsetTop + legend.offsetHeight, bottom = h - hud.offsetTop;
-      if (h - top - bottom <= 16) return;
-      const scale = Math.min(w / spanX, (h - top - bottom) / spanY);
-      const cx = (minX + maxX) * 0.5;
-      const cy = (minY + maxY) * 0.5 + (top - bottom) / (2 * scale);
-      const toPx = (x, y) => [w * 0.5 + (x - cx) * scale, h * 0.5 - (y - cy) * scale];
-
-      ctx.strokeStyle = gridColor; ctx.lineWidth = 1;
-      const step = 100;
-      const gx0 = Math.floor((cx - w / (2 * scale)) / step) * step;
-      const gx1 = cx + w / (2 * scale);
-      const gy0 = Math.floor((cy - h / (2 * scale)) / step) * step;
-      const gy1 = cy + h / (2 * scale);
-      for (let x = gx0; x <= gx1; x += step) {
-        const [px] = toPx(x, 0);
-        ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, h); ctx.stroke();
-      }
-      for (let y = gy0; y <= gy1; y += step) {
-        const [, py] = toPx(0, y);
-        ctx.beginPath(); ctx.moveTo(0, py); ctx.lineTo(w, py); ctx.stroke();
-      }
-
-      ctx.setLineDash([5, 5]); ctx.strokeStyle = trackColor; ctx.lineWidth = 2;
-      ctx.beginPath();
-      gt.forEach(([x, y], i) => { const [px, py] = toPx(x, y); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); });
-      ctx.stroke(); ctx.setLineDash([]);
-
-      for (const r of raw) {
-        if (!r || !Number.isFinite(r[0]) || !Number.isFinite(r[1])) continue;
-        const [px, py] = toPx(r[0], r[1]);
-        ctx.fillStyle = rawColor;
-        ctx.beginPath(); ctx.arc(px, py, 3, 0, Math.PI * 2); ctx.fill();
-      }
-
-      ctx.strokeStyle = fusedColor; ctx.lineWidth = 2.8;
-      ctx.beginPath();
-      let started = false;
-      for (const [x, y] of est) {
-        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-        const [px, py] = toPx(x, y);
-        if (!started) { ctx.moveTo(px, py); started = true; } else { ctx.lineTo(px, py); }
-      }
-      ctx.stroke();
-
-      const col = stateColorForTheme(stateName(lastE[2]));
-      const hplDot = document.getElementById("hplLegendDot");
-      hplDot.style.background = col + "44";
-      hplDot.style.borderColor = col;
-      // Under 8 px the ring would vanish behind the position dot: draw it dashed at 8 px and say so.
-      const enlarged = hasPos && hpl * scale < 8;
-      $("hplHint").style.visibility = enlarged ? "visible" : "hidden";
-      if (!hasPos) return;
-      const [px, py] = toPx(safeEx, safeEy);
-      ctx.fillStyle = col + "22"; ctx.strokeStyle = col; ctx.lineWidth = 1.6;
-      if (enlarged) ctx.setLineDash([3, 3]);
-      ctx.beginPath(); ctx.arc(px, py, enlarged ? 8 : hpl * scale, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = fusedColor;
-      ctx.beginPath(); ctx.arc(px, py, 6, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = puckCore;
-      ctx.beginPath(); ctx.arc(px, py, 2.2, 0, Math.PI * 2); ctx.fill();
-    }
-
-    function loop(ts) {
-      rafId = null;
-      if (!playing || atEnd()) return;
-      const speed = Number(document.getElementById("speedSelect").value);
-      if (lastTickMs === 0 || ts - lastTickMs >= 1000 / speed) {
-        showSecond(sim.displayT + 1);
-        lastTickMs = ts;
-      }
-      scheduleLoop();
-    }
-
-    async function boot() {
-      if (typeof WebAssembly === "undefined") throw new Error("this browser has WebAssembly switched off.");
-      const resp = await fetch("./gekkzero_wasm.wasm").catch(() => {
-        throw new Error("the download failed. Check the connection and reload.");
-      });
-      if (resp.status === 404) throw new Error("its file is missing. Run ./demo/build.sh, then reload.");
-      if (!resp.ok) throw new Error(`the server answered HTTP ${resp.status}.`);
-      const bytes = await resp.arrayBuffer();
-      const { instance } = await WebAssembly.instantiate(bytes, {});
-      wasm = instance.exports;
-      document.getElementById("wasmStatus").textContent = `WASM · ${(bytes.byteLength / 1024).toFixed(1)} KiB raw`;
-      $("controls").disabled = $("scrub").disabled = false;
-      restart();
-      new ResizeObserver(() => requestAnimationFrame(render)).observe($("mapCanvas"));
-    }
-
-    document.getElementById("themeBtn").onclick = () => {
-      const dark = !isDark();
-      if (dark) document.documentElement.setAttribute("data-theme", "dark");
-      else document.documentElement.removeAttribute("data-theme");
-      try { localStorage.setItem("gekkzero-theme", dark ? "dark" : "light"); } catch { /* storage is blocked */ }
-      render();
-    };
-    $("scenarioSelect").onchange = restart;
-    $("resetBtn").onclick = restart;
-    $("playBtn").onclick = () => {
-      if (atEnd()) {
-        playing = true;
-        restart();
-        return;
-      }
-      playing = !playing;
-      lastTickMs = 0;
-      if (playing) scheduleLoop(); else stopLoop();
-      syncControls();
-    };
-    $("scrub").oninput = (e) => {
-      playing = false;
-      stopLoop();
-      const queued = scrubTarget !== null;
-      scrubTarget = Number(e.target.value);
-      if (queued) return; // one redraw per frame, however fast the pointer moves
-      requestAnimationFrame(() => {
-        const t = Math.min(scrubTarget, sim.dur);
-        scrubTarget = null;
-        showSecond(t);
-      });
-    };
-    for (const [key, id] of Object.entries(INJECT_BUTTONS)) {
-      $(id).onclick = () => toggleInjection(key);
-    }
-    for (const btn of document.querySelectorAll(".copy-btn")) {
-      let timer = 0;
-      btn.onclick = async () => {
-        const el = $(btn.dataset.copy);
-        let label = "Copied";
-        try {
-          await navigator.clipboard.writeText(el.textContent);
-        } catch {
-          // Refused, or not a secure context: select the text so that the shortcut works.
-          getSelection().selectAllChildren(el);
-          label = "Selected, press Ctrl/⌘ C";
-        }
-        btn.textContent = label;
-        announce(label);
-        clearTimeout(timer);
-        timer = setTimeout(() => { btn.textContent = "Copy"; }, 2400);
-      };
-    }
-
-    boot().catch((err) => sandboxFailed(`The engine could not start: ${err.message}`));
-  </script>
+<noscript><p class="noscript">The live demo needs JavaScript. The rest of the page works without it.</p></noscript>
+<script src="vendor/three.min.js"></script>
+<script src="sim.js"></script>
+<script src="scene.js"></script>
+<script src="app.js"></script>
 </body>
 </html>
