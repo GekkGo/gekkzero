@@ -1161,6 +1161,17 @@ impl FejEskf {
         }
     }
 
+    /// Whether position and velocity still belong to this planet, and so does their uncertainty.
+    ///
+    /// Shocks at the end of the sensor range can wear out the precision of the covariance, and from
+    /// then on every update makes it worse.
+    pub fn is_sane(&self) -> bool {
+        self.p.norm() <= 2e7
+            && self.v.norm() <= 1e4
+            && (IDX_P..IDX_THETA).all(|i| (0.0..=1e14).contains(&self.cov[i][i]))
+            && self.cov.iter().flatten().all(|c| c.is_finite())
+    }
+
     pub fn pos_cov_enu(&self) -> Mat3 {
         self.cov_block(IDX_P)
     }

@@ -62,6 +62,8 @@ const MAX_FIX_PAUSE_NS: u64 = 10_000_000_000;
 const MAX_SPEED: f64 = 100.0;
 /// Position uncertainty (m) once dead reckoning is lost.
 const LOST_STD_M: f64 = 1_000.0;
+/// The same once the filter has diverged: it may be anywhere.
+const DIVERGED_STD_M: f32 = 1e6;
 /// The local tangent plane follows the vehicle once it is this far from the plane's origin.
 const RECENTRE_M: f64 = 1_000.0;
 /// Assumed when a host reports an accuracy as unavailable.
@@ -270,6 +272,9 @@ impl GekkZeroEngine {
     pub fn drain_until(&mut self, cutoff_ns: u64) {
         while let Some(ev) = self.reorder.pop_ready(cutoff_ns) {
             self.process_event(ev);
+            if self.eskf.initialized && !self.eskf.is_sane() {
+                self.give_up_state();
+            }
         }
     }
 
@@ -1269,6 +1274,31 @@ impl GekkZeroEngine {
         self.use_course();
         self.anchor_baro(epoch_ns);
         self.sync_shadows();
+    }
+
+    /// The filter has diverged numerically and knows nothing any more, until the next fix.
+    fn give_up_state(&mut self) {
+        let Some(origin) = self.origin else { return };
+        let last_gnss_ns = self.last_gnss_ns;
+        let anywhere = GnssFix {
+            mono_ns: self.state_ns,
+            utc_ns: 0,
+            lat_deg: origin.lat_deg,
+            lon_deg: origin.lon_deg,
+            alt_ellipsoid_m: origin.alt_ellipsoid_m,
+            h_acc_m: DIVERGED_STD_M,
+            v_acc_m: DIVERGED_STD_M,
+            vel_enu_mps: [0.0; 3],
+            speed_acc_mps: UNKNOWN_SPEED_ACC_MPS,
+            has_velocity: false,
+            is_mock_or_simulated: false,
+            is_accessory_gnss: false,
+            ext_time_delta_s: f32::NAN,
+        };
+        self.start_at(&anywhere, self.state_ns);
+        self.last_gnss_ns = last_gnss_ns;
+        self.forget_recovery();
+        self.pending_continuity_break = true;
     }
 
     /// Whether dead reckoning is more likely to be wrong than the signal it contradicts. Patience alone
@@ -2640,6 +2670,33 @@ mod tests {
             assert_nominal(trip.eng.last_solution());
             let error = trip.horizontal_error();
             assert!(error < 5.0, "{asleep_s}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_diverged_filter_starts_anew() {
+        let nonsense: [fn(&mut FejEskf); 4] = [
+            |eskf| eskf.cov[0][3] = f64::NAN,
+            |eskf| eskf.cov[2][2] = 1e20,
+            |eskf| eskf.p.z = 1e9,
+            |eskf| eskf.v.x = 1e6,
+        ];
+        for (i, diverge) in nonsense.into_iter().enumerate() {
+            let mut trip = Trip::new(12.0);
+            trip.drive(5.3, 0.0, |_| {});
+            diverge(&mut trip.eng.eskf);
+            let mut breaks = 0;
+            trip.drive(0.5, 0.0, |sol| {
+                breaks += u32::from(sol.continuity_break);
+                let lost = sol.hpl_m > 1e6 && sol.vpl_m > 1e6;
+                assert!(lost && sol.hpl_m.is_finite(), "{i}: {sol:?}");
+            });
+            assert_eq!(breaks, 1);
+            trip.drive(5.0, 0.0, |_| {});
+            let sol = trip.eng.last_solution();
+            assert_nominal(sol);
+            assert!(sol.hpl_m < 30.0, "{i}: {sol:?}");
+            assert!(trip.horizontal_error() < 2.0, "{i}");
         }
     }
 
