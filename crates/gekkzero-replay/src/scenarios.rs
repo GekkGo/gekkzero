@@ -1,7 +1,7 @@
 //! Physics-accurate synthetic Dubai scenarios with ground truth and deterministic fault injection.
 //!
 //! Scenarios anchor around Dubai (`25.20°N, 55.27°E`, `g = 9.7897 m/s²`,
-//! summer ambient `45°C / 60% RH`, `N_geoid = -27.2 m`).
+//! summer ambient `45°C / 60% RH`, `N_geoid = -33.7 m`).
 
 use gekkzero_core::math::{EnuOrigin, Quat, Vec3, baro_scale_height_m, somigliana_gravity};
 use gekkzero_core::rng::ChaCha8Rng;
@@ -125,7 +125,7 @@ pub fn generate_scenario(kind: ScenarioKind, seed: u64) -> Scenario {
     }
     let origin_lat = 25.20;
     let origin_lon = 55.27;
-    let origin_alt_ell = -17.2; // ~+10 m MSL with Dubai geoid N = -27.2 m
+    let origin_alt_ell = -17.2; // 16.5 m above sea level: the geoid is at -33.7 m
     let origin = EnuOrigin::new(origin_lat, origin_lon, origin_alt_ell);
     let g_val = somigliana_gravity(origin_lat, 10.0);
     let g_n = Vec3::new(0.0, 0.0, -g_val);

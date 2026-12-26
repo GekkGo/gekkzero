@@ -471,7 +471,7 @@ H(T_v) = \frac{R_d T_v}{g(\phi, h)}, \qquad \Delta h = -H(T_v)\ln\left(\frac{P_{
 ```
 
 - Raw 10 Hz pressure passes through a **5-sample median filter** before the `> 60 Pa/s` HVAC/window/tunnel-piston blanking gate (which freezes updates for 3 s without corrupting $`P_{\text{ref}}`$).
-- Dual `alt_ellipsoid_m` and `alt_msl_m` fields prevent the **~27 m geoid jump** in the UAE when comparing WGS84 GPS against EGM2008 barometric altitude.
+- Dual `alt_ellipsoid_m` and `alt_msl_m` fields prevent the **~34 m geoid jump** in the UAE when comparing WGS84 GPS against EGM2008 barometric altitude.
 
 ### Corrected Solution Separation & Protection Levels
 
@@ -520,7 +520,7 @@ In `DegradedMultipath`, HPL scales by `3.5×` with a `24.0 m` floor (`vpl` floor
 
 ## Verified Benchmark Scorecard
 
-Reproduce locally with `cargo run --release -p gekkzero-cli -- bench --verify-determinism` (`CapabilityTier::RawGnss`, deterministic `seed = 42`, **synthetic Dubai physics traces** — `g = 9.7897 m/s²`, `45°C / 60% RH`, `N = −27.2 m`):
+Reproduce locally with `cargo run --release -p gekkzero-cli -- bench --verify-determinism` (`CapabilityTier::RawGnss`, deterministic `seed = 42`, **synthetic Dubai physics traces** — `g = 9.7897 m/s²`, `45°C / 60% RH`, `N = −33.7 m`):
 
 | Scenario | ATE 2D (m) | Max (m) | Tunnel Exit (m) | TTD (s) | False Spoofs | Jam / MP | Tick p99 (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
@@ -570,7 +570,7 @@ cargo run --release -p gekkzero-graphc -- /tmp/dubai_corridor.ggtile
 - **Real-world `.mcap` traces:** Dual-phone (iOS + Android) drives through tunnels, multi-level interchanges, spiral garages, or urban glass canyons — plus public dataset loaders (**GSDC**, **UrbanNav**, **EuRoC MAV**, **IO-VNBD**, **OxIOD**).
 - **Tile compiler (`gekkzero-graphc`):** OSM/Overture PBF ingestion, adaptive S2 L13–L15 splitting, and real `blake3` digest (`digest_algo = 1`).
 - **Platform SDK bindings:** `uniffi` XCFramework (Swift 6 `@Sendable`), Android AAR (`GnssMeasurementsEvent` + `getGnssAutomaticGainControls()`), Python wheel, and **ROS 2 / MAVLink** adapters.
-- **Anti-spoofing & estimation:** Isolated Layer 4 CUSUM replay benchmark (calibrated against real urban-canyon AR(1) residuals), `s_gz` gyro scale-factor ablation for spiral parking ramps, and global 2.5′ EGM2008 geoid grid.
+- **Anti-spoofing & estimation:** Isolated Layer 4 CUSUM replay benchmark (calibrated against real urban-canyon AR(1) residuals), `s_gz` gyro scale-factor ablation for spiral parking ramps, and a finer global EGM2008 geoid grid (now 5°, 2 m 1σ).
 - **Testing & tooling:** `proptest`/fuzz harnesses on `TileHeaderV2::decode`, `TileView::parse`, and `gekkzero-ffi`.
 
 ### Before Opening a PR
