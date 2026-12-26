@@ -6,7 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="referrer" content="strict-origin-when-cross-origin" />
-  <meta name="description" content="GekkZero — open-source, #![no_std], zero-alloc, spoof-resistant 6-DoF positioning kernel in Rust compiled to 31.8 KiB WebAssembly." />
+  <meta name="description" content="GekkZero — open-source, #![no_std], zero-alloc, spoof-resistant 6-DoF positioning kernel in Rust compiled to 45.7 KiB WebAssembly." />
   <title>GekkZero — Open-Source Spoof-Resistant Positioning Research</title>
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://zero.gekkgo.com/" />
@@ -452,6 +452,7 @@
       background: var(--canvas-bg);
       height: 470px;
     }
+    @media (min-width: 981px) { .canvas-wrap { height: 560px; } }
     .map-card { align-self: start; }
     canvas { display: block; width: 100%; height: 100%; }
     .legend {
@@ -821,7 +822,7 @@
           <div class="eyebrow"><span class="dot"></span><span>APACHE-2.0 OR MIT · #![NO_STD] RUST · 0 HEAP ALLOCS</span></div>
           <h1>Zero-GPS.<br/>Zero-trust GNSS.<br/>Zero-alloc.</h1>
           <p class="hero-sub">
-            An open-source, vendor-neutral 6-DoF positioning kernel that cross-checks untrusted satellite signals against real physics — keeping vehicles, maps, drones, and ROS 2 robots locked on the road when GPS dies in tunnels, bounces off glass towers, or gets spoofed.
+            An open-source, vendor-neutral 6-DoF positioning kernel that cross-checks untrusted satellite signals against real physics — so that vehicles, maps, drones, and ROS 2 robots still have a position, and know how far to trust it, when GPS dies in tunnels, bounces off glass towers, or gets spoofed.
           </p>
           <div class="hero-ctas">
             <a class="btn-white" href="#sandbox">Run Live WASM Sandbox ↓</a>
@@ -837,16 +838,16 @@
             <text x="64" y="90" fill="#eaeae7" font-family="JetBrains Mono, monospace" font-size="11" text-anchor="middle">Baro 10 Hz</text>
             <rect x="10" y="120" width="108" height="36" rx="10" fill="#232321" stroke="#5b2b2b"/>
             <text x="64" y="142" fill="#fca5a5" font-family="JetBrains Mono, monospace" font-size="11" text-anchor="middle">Untrusted GNSS</text>
-            <rect x="10" y="172" width="108" height="36" rx="10" fill="#232321" stroke="#3a3a37"/>
-            <text x="64" y="194" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">.ggtile v2 (opt)</text>
+            <rect x="10" y="172" width="108" height="36" rx="10" fill="none" stroke="#3a3a37" stroke-dasharray="4 4"/>
+            <text x="64" y="194" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="10.5" text-anchor="middle">.ggtile (planned)</text>
 
-            <path d="M118 34 L152 86 M118 86 L152 96 M118 138 L152 112 M118 190 L152 128" stroke="#4c947d" stroke-width="1.5" fill="none" stroke-opacity="0.8"/>
+            <path d="M118 34 L152 86 M118 86 L152 96 M118 138 L152 112" stroke="#4c947d" stroke-width="1.5" fill="none" stroke-opacity="0.8"/>
 
             <rect x="152" y="54" width="112" height="106" rx="16" fill="#18221e" stroke="#79b99e" stroke-width="1.5"/>
             <text x="208" y="84" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">NO_STD KERNEL</text>
             <text x="208" y="106" fill="#ffffff" font-family="Outfit, sans-serif" font-size="13.5" font-weight="700" text-anchor="middle">24-DoF ESKF</text>
             <text x="208" y="126" fill="#cfcfca" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Layers 0–6 + FSM</text>
-            <text x="208" y="144" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Shadow L ≤ 12 s</text>
+            <text x="208" y="144" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Shadow L ≤ 24 s</text>
 
             <path d="M264 107 L286 107" stroke="#79b99e" stroke-width="1.8"/>
             <polygon points="285,102 293,107 285,112" fill="#79b99e"/>
@@ -863,22 +864,22 @@
       <div class="hero-metrics">
         <div>
           <div class="hm-k">Clean Highway ATE 2D</div>
-          <div class="hm-v">0.92 m</div>
+          <div class="hm-v">0.93 m</div>
           <div class="hm-s">Dubai synthetic benchmark</div>
         </div>
         <div>
           <div class="hm-k">Marina Canyon False Spoofs</div>
           <div class="hm-v">0</div>
-          <div class="hm-s">0.87 m ATE · DegradedMultipath</div>
+          <div class="hm-s">1.36 m ATE · DegradedMultipath</div>
         </div>
         <div>
           <div class="hm-k">WASM Core Payload</div>
-          <div class="hm-v">31.8 KiB</div>
+          <div class="hm-v">45.7 KiB</div>
           <div class="hm-s">gzipped · zero bundler</div>
         </div>
         <div>
           <div class="hm-k">RT Tick p99 <span class="unit">(100 Hz)</span></div>
-          <div class="hm-v">25–32 µs</div>
+          <div class="hm-v">26–37 µs</div>
           <div class="hm-s">0 allocs over 100k ticks</div>
         </div>
       </div>
@@ -928,6 +929,7 @@
               <span><i class="line dashed"></i>Ground Truth</span>
               <span><i style="background:var(--raw)"></i>Raw GNSS</span>
               <span><i class="line"></i>GekkZero Fused</span>
+              <span>Grid 100 m</span>
               <span><i id="hplLegendDot" style="background:rgba(38,120,88,0.35);border:1px solid #267858"></i>HPL Ring<span id="hplHint" style="visibility:hidden"> (enlarged)</span></span>
             </div>
             <div class="hud-banner">
@@ -956,15 +958,18 @@
           <p class="note" id="stateNote"></p>
 
           <div class="kpi-grid">
-            <div class="kpi"><div class="k">Error vs GT</div><div class="v" id="errVal">— m</div></div>
-            <div class="kpi"><div class="k">HPL (Protection)</div><div class="v" id="hplVal">— m</div></div>
-            <div class="kpi"><div class="k">Bearing (True)</div><div class="v" id="brgVal">—°</div></div>
-            <div class="kpi"><div class="k">Alt (EGM2008 MSL)</div><div class="v" id="altVal">— m</div></div>
+            <div class="kpi"><div class="k">Error vs truth</div><div class="v" id="errVal">— m</div></div>
+            <div class="kpi"><div class="k">HPL (radius)</div><div class="v" id="hplVal">— m</div></div>
+            <div class="kpi"><div class="k">Heading (true)</div><div class="v" id="brgVal">—°</div></div>
+            <div class="kpi"><div class="k">Height over sea</div><div class="v" id="altVal">— m</div></div>
           </div>
+          <p class="note">
+            HPL is the horizontal protection level: the engine expects the true position inside this radius. With an asterisk (<code>m*</code>) it is only an estimate, not a bound (<code>hpl_is_overbound = false</code>).
+          </p>
 
           <div class="bar-wrap">
             <div style="display:flex;justify-content:space-between;font-size:11px" class="mono">
-              <span style="color:var(--muted)">SPOOF POSTERIOR</span>
+              <span style="color:var(--muted)">SPOOF SCORE (0–1)</span>
               <span id="scoreVal" style="font-weight:600">—</span>
             </div>
             <div class="bar-track"><div class="bar-fill" id="scoreFill"></div></div>
@@ -976,7 +981,7 @@
           </div>
 
           <p class="note">
-            Executes the real Rust <code>gekkzero_wasm.wasm</code> binary locally in-browser (synthetic Dubai physics: <code>g = 9.7897 m/s²</code>, <code>H<sub>v</sub> = 9,534 m</code> at 45°C / 60% RH, <code>N = −33.7 m</code>). An asterisk (<code>m*</code>) marks non-nominal states where <code>hpl_is_overbound = false</code>. This browser demo runs graph-free; <code>gekkzero-graph</code> / <code>gekkzero-graphc</code> carry the <code>.ggtile</code> v2 road-graph foundation.
+            Executes the real Rust <code>gekkzero_wasm.wasm</code> binary locally in-browser on simulated sensors (Dubai: <code>g = 9.7897 m/s²</code>, 45°C, 60% RH, geoid at <code>−33.7 m</code>). When the timeline starts, the car has been driving for 60 s, pulling away, turning and braking: that is how the engine finds how the phone is mounted. Real phones have more noise and vibration. No road map is used.
           </p>
         </div>
       </div>
@@ -998,17 +1003,17 @@
         <div class="panel">
           <span class="pill-badge">Tunnels &amp; Garages</span>
           <h3>Seamless dead reckoning</h3>
-          <p>When concrete cuts satellite signals, GekkZero rides on IMU turns, accelerations, non-holonomic vehicle constraints, and median-filtered barometer pressure — then re-acquires cleanly at the tunnel exit without falsely accusing real GPS of spoofing.</p>
+          <p>When concrete cuts satellite signals, GekkZero rides on IMU turns, accelerations, non-holonomic vehicle constraints, and median-filtered barometer pressure — its HPL ring growing all the while. At the exit it watches the returning signal for 6 s before it trusts its position again.</p>
         </div>
         <div class="panel">
           <span class="pill-badge">Glass Canyons</span>
-          <h3>Honest uncertainty, no panic</h3>
-          <p>Reflections off glass skyscrapers scatter satellite timing. Instead of yelling “spoofing!” or pretending the fix is 3 m accurate, GekkZero shifts to <code>DegradedMultipath</code> and widens its HPL ring honestly.</p>
+          <h3>A wider ring, not a false alarm</h3>
+          <p>Reflections off glass skyscrapers scatter satellite timing. Instead of yelling “spoofing!” or pretending the fix is 3 m accurate, GekkZero shifts to <code>DegradedMultipath</code> and widens its HPL ring.</p>
         </div>
         <div class="panel">
           <span class="pill-badge">RF Attacks</span>
           <h3>Spoof-resistant cross-checks</h3>
-          <p>Teleports, broadband jammers, overpowering fake transmitters, clock jumps, and slow “frog-boil” carry-offs are caught across 7 orthogonal layers — keeping trusted physics intact.</p>
+          <p>Teleports, broadband jammers, overpowering fake transmitters, clock jumps, and slow “frog-boil” carry-offs each leave traces that seven detection layers look for. While a signal is rejected, the position comes from the IMU and barometer alone.</p>
         </div>
       </div>
 
@@ -1051,10 +1056,10 @@
           <text x="651" y="94" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">2D AGC · i128 Clock</text>
           <rect x="410" y="120" width="150" height="52" rx="10" fill="#1f1f1d" stroke="#363635"/>
           <text x="485" y="143" fill="#fff" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">Shadow + Baro</text>
-          <text x="485" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">L ≤ 12 s · Median-5</text>
-          <rect x="576" y="120" width="150" height="52" rx="10" fill="#1f1f1d" stroke="#363635"/>
-          <text x="651" y="143" fill="#fff" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">Tier 3 Graph</text>
-          <text x="651" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">.ggtile v2 · K_max 16</text>
+          <text x="485" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">L ≤ 24 s · Median-5</text>
+          <rect x="576" y="120" width="150" height="52" rx="10" fill="none" stroke="#5a5a56" stroke-dasharray="4 4"/>
+          <text x="651" y="143" fill="#a1a19d" font-family="Outfit, sans-serif" font-size="12.5" font-weight="600" text-anchor="middle">Tier 3 Graph</text>
+          <text x="651" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Planned · not wired in</text>
 
           <line x1="746" y1="112" x2="788" y2="112" stroke="#4c947d" stroke-width="1.6" marker-end="url(#arr)"/>
 
@@ -1062,7 +1067,7 @@
           <rect x="792" y="20" width="176" height="175" rx="16" fill="none" stroke="currentColor" stroke-opacity="0.18" stroke-dasharray="4 4"/>
           <text x="880" y="42" class="svg-muted" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">BINDINGS &amp; HOSTS</text>
           <rect x="808" y="56" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="76" fill="#79b99e" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">C11 ABI (200 B)</text>
-          <rect x="808" y="98" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="118" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">WASM (31.8 KiB)</text>
+          <rect x="808" y="98" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="118" fill="#fff" font-family="JetBrains Mono, monospace" font-size="10" text-anchor="middle">WASM (45.7 KiB)</text>
           <rect x="808" y="140" width="144" height="32" rx="8" fill="#111111"/><text x="880" y="160" fill="#a1a19d" font-family="JetBrains Mono, monospace" font-size="9.5" text-anchor="middle">Maps · ROS 2 · MAV</text>
         </svg>
       </div>
@@ -1151,17 +1156,20 @@
             </tr>
           </thead>
           <tbody>
-            <tr><td><code>clean_highway</code></td><td class="num"><strong>0.92</strong></td><td class="num">2.41</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/-</td><td class="num">31.6</td></tr>
-            <tr><td><code>dubai_marina_multipath</code></td><td class="num"><strong>0.87</strong></td><td class="num">2.24</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/M</td><td class="num">32.1</td></tr>
-            <tr><td><code>shindagha_tunnel_60s</code> <em>(graph-free)</em></td><td class="num">115.65</td><td class="num">236.83</td><td class="num">236.8</td><td class="num">—</td><td class="num ok-txt">0</td><td>J/-</td><td class="num">25.5</td></tr>
-            <tr><td><code>spoof_teleport_5km</code></td><td class="num">4.41</td><td class="num">11.60</td><td class="num">—</td><td class="num"><strong>1.0</strong></td><td class="num ok-txt">0</td><td>-/-</td><td class="num">26.1</td></tr>
-            <tr><td><code>spoof_frog_boil_2mps</code> <em>(3.5 m/s ramp)</em></td><td class="num">6.33</td><td class="num">18.07</td><td class="num">—</td><td class="num"><strong>1.0</strong></td><td class="num ok-txt">0</td><td>-/-</td><td class="num">25.8</td></tr>
-            <tr><td><code>broadband_jammer</code></td><td class="num">5.35</td><td class="num">12.38</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>J/-</td><td class="num">25.8</td></tr>
+            <tr><td><code>clean_highway</code></td><td class="num"><strong>0.93</strong></td><td class="num">2.41</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/-</td><td class="num">34.3</td></tr>
+            <tr><td><code>dubai_marina_multipath</code></td><td class="num"><strong>1.36</strong></td><td class="num">2.71</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/M</td><td class="num">33.1</td></tr>
+            <tr><td><code>shindagha_tunnel_60s</code> <em>(graph-free)</em></td><td class="num">8.39</td><td class="num">15.17</td><td class="num">13.9</td><td class="num">—</td><td class="num ok-txt">0</td><td>J/-</td><td class="num">26.8</td></tr>
+            <tr><td><code>spoof_teleport_5km</code></td><td class="num">5.88</td><td class="num">16.07</td><td class="num">—</td><td class="num"><strong>1.0</strong></td><td class="num ok-txt">0</td><td>-/-</td><td class="num">27.3</td></tr>
+            <tr><td><code>spoof_frog_boil_2mps</code> <em>(3.5 m/s ramp)</em></td><td class="num">5.12</td><td class="num">14.56</td><td class="num">—</td><td class="num"><strong>1.0</strong></td><td class="num ok-txt">0</td><td>-/-</td><td class="num">28.4</td></tr>
+            <tr><td><code>broadband_jammer</code></td><td class="num">4.59</td><td class="num">12.46</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>J/-</td><td class="num">27.9</td></tr>
+            <tr><td><code>urban_stop_and_go</code> <em>(engine finds the mounting)</em></td><td class="num"><strong>0.80</strong></td><td class="num">3.27</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/-</td><td class="num">36.3</td></tr>
+            <tr><td><code>urban_portrait_mount</code> <em>(tilted phone)</em></td><td class="num"><strong>0.80</strong></td><td class="num">3.26</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>-/-</td><td class="num">36.7</td></tr>
+            <tr><td><code>urban_app_suspended</code> <em>(no data for 10 s)</em></td><td class="num"><strong>0.86</strong></td><td class="num">3.27</td><td class="num">—</td><td class="num">—</td><td class="num ok-txt">0</td><td>J/-</td><td class="num">36.6</td></tr>
           </tbody>
         </table>
       </div>
       <p class="note">
-        All traces above are deterministic synthetic Dubai physics benchmarks; real dual-phone RTK ground-truth recordings (<code>gekkzero-dubai-bench</code>) are the next validation milestone. C11 ABI struct parity verified on both <code>aarch64-apple-darwin</code> and <code>x86_64-linux-gnu</code>: <code>ImuSample = 64 B</code> · <code>BaroSample = 24 B</code> · <code>GnssFix = 72 B</code> · <code>RawGnssSummary = 96 B</code> · <code>PositionSolution = 200 B</code>.
+        All traces above are deterministic synthetic Dubai physics benchmarks. The sandbox runs its own drives, so its errors differ. The six highway drives tell the engine how the phone is mounted; the sandbox and the city drives (<code>urban_…</code>) let it find out. Next to come: real dual-phone RTK ground-truth recordings (<code>gekkzero-dubai-bench</code>). C11 ABI struct parity verified on both <code>aarch64-apple-darwin</code> and <code>x86_64-linux-gnu</code>: <code>ImuSample = 64 B</code> · <code>BaroSample = 24 B</code> · <code>GnssFix = 72 B</code> · <code>RawGnssSummary = 96 B</code> · <code>PositionSolution = 200 B</code>.
       </p>
     </section>
 
@@ -1326,6 +1334,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
     const BARO_H_SCALE_M = 9534.33; // virtual-temp scale height @ 45°C, 60% RH, g = 9.7897 m/s²
 
     const FAR_M = 1000;
+    const LEAD_IN_S = 60, LEAD_IN_TURN = Math.PI / 2;
 
     let wasm = null;
     let sim = null;
@@ -1395,11 +1404,24 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       }
     }
 
+    function monoNsAt(t) {
+      return BigInt(t + LEAD_IN_S + 1) * 1_000_000_000n;
+    }
+
+    // Speed and turn rate during the seconds before the timeline starts: away from a red light,
+    // round a corner, slow down, speed up again. From that the engine finds how the phone is mounted.
+    function leadIn(t) {
+      const ramp = (from, to) => { const u = Math.max(0, Math.min(1, (t - from) / (to - from))); return u * u * (3 - 2 * u); };
+      const speed = 14 * ramp(-56, -46) - 6 * ramp(-36, -31) + 12 * ramp(-20, -8);
+      const yawRate = (LEAD_IN_TURN / 5) * (ramp(-31, -29) - ramp(-26, -24));
+      return [speed, yawRate];
+    }
+
     function pushImuAndBaro(t, monoNs, emitBaro) {
       const { kind, rng } = sim;
       const dt = 0.01;
-      const yawRate = (kind === "tunnel" && t > 25 && t < 70) ? 0.02 * Math.sin(t * 0.2) : 0.035 * Math.sin(t * 0.12);
-      const speed = 20.0 + 2.5 * Math.sin(t * 0.09);
+      const [speed, yawRate] = t < 0 ? leadIn(t)
+        : [20.0 + 2.5 * Math.sin(t * 0.09), (kind === "tunnel" && t > 25 && t < 70) ? 0.02 * Math.sin(t * 0.2) : 0.035 * Math.sin(t * 0.12)];
       const zTarget = (kind === "tunnel" && t >= 20 && t <= 80) ? -9 * (1 - Math.cos(2 * Math.PI * (t - 20) / 60)) : 0;
       const vz = Math.max(-3, Math.min(3, (zTarget - sim.z) / dt));
       sim.yaw += yawRate * dt;
@@ -1407,18 +1429,24 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       sim.vy = speed * Math.sin(sim.yaw);
       const axW = (sim.vx - sim.prevVx) / dt;
       const ayW = (sim.vy - sim.prevVy) / dt;
+      const azW = (vz - sim.prevVz) / dt;
       const dYaw = (sim.yaw - sim.prevYaw) / dt;
       sim.x += sim.vx * dt; sim.y += sim.vy * dt; sim.z += vz * dt;
-      sim.prevVx = sim.vx; sim.prevVy = sim.vy; sim.prevYaw = sim.yaw;
+      sim.prevVx = sim.vx; sim.prevVy = sim.vy; sim.prevVz = vz; sim.prevYaw = sim.yaw;
 
-      const c = Math.cos(sim.yaw), s = Math.sin(sim.yaw);
-      const axP =  c * axW + s * ayW + 0.03 + 0.04 * randn(rng);
+      // The phone is fixed in the car, so on the tunnel ramps it pitches with the road.
+      const pitch = speed > 1 ? Math.atan2(vz, speed) : 0;
+      const dPitch = (pitch - sim.prevPitch) / dt;
+      sim.prevPitch = pitch;
+      const c = Math.cos(sim.yaw), s = Math.sin(sim.yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const ahead = c * axW + s * ayW, up = azW + G_DXB;
+      const axP = cp * ahead + sp * up + 0.03 + 0.04 * randn(rng);
       const ayP = -s * axW + c * ayW - 0.02 + 0.04 * randn(rng);
-      const azP = G_DXB + 0.01 + 0.04 * randn(rng);
-      const gxP = 0.001 + 0.002 * randn(rng);
-      const gyP = -0.001 + 0.002 * randn(rng);
-      const gzP = dYaw + 0.0008 + 0.002 * randn(rng);
-      const dieTemp = 45.0 - 25.0 * Math.min(1, t / sim.dur);
+      const azP = cp * up - sp * ahead + 0.01 + 0.04 * randn(rng);
+      const gxP = sp * dYaw + 0.001 + 0.002 * randn(rng);
+      const gyP = -dPitch - 0.001 + 0.002 * randn(rng);
+      const gzP = cp * dYaw + 0.0008 + 0.002 * randn(rng);
+      const dieTemp = 45.0 - 25.0 * Math.min(1, Math.max(0, t) / sim.dur);
       wasm.gekkzero_push_imu(monoNs, axP, ayP, azP, gxP, gyP, gzP, dieTemp);
       if (emitBaro) {
         const p = 101050 * Math.exp(-sim.z / BARO_H_SCALE_M) + 2.0 * randn(rng);
@@ -1431,16 +1459,16 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const { dur } = SCENARIOS[kind];
       wasm.gekkzero_init(1); // RawGnss tier
       sim = {
-        kind, dur, tSec: 0, rng: mulberry32(42),
-        x: 0, y: 0, z: 0, yaw: 0.25, vx: 20 * Math.cos(0.25), vy: 20 * Math.sin(0.25),
-        prevVx: 20 * Math.cos(0.25), prevVy: 20 * Math.sin(0.25), prevYaw: 0.25,
+        kind, dur, tSec: -LEAD_IN_S, rng: mulberry32(42),
+        x: 0, y: 0, z: 0, yaw: 0.25 - LEAD_IN_TURN, vx: 0, vy: 0,
+        prevVx: 0, prevVy: 0, prevVz: 0, prevYaw: 0.25 - LEAD_IN_TURN, prevPitch: 0,
         rampOffX: 0,
         gt: [], raw: [], est: [], sols: [], displayT: 0,
-        changes: [{ t: 0, teleport: false, ramp: false, drop: false }],
+        changes: [{ t: -LEAD_IN_S, teleport: false, ramp: false, drop: false }],
       };
       document.getElementById("scrub").max = dur;
       document.getElementById("durLbl").textContent = dur + "s";
-      pushImuAndBaro(0, 1_000_000_000n, true);
+      pushImuAndBaro(-LEAD_IN_S, monoNsAt(-LEAD_IN_S), true);
     }
 
     function restart() {
@@ -1483,10 +1511,8 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const { kind, rng } = sim;
       const t = sim.tSec;
       const inj = injectionAt(t);
-      const monoNs = BigInt(t + 1) * 1_000_000_000n;
+      const monoNs = monoNsAt(t);
       const tStart = performance.now();
-
-      sim.gt.push([sim.x, sim.y]);
 
       const fault = t >= SCENARIOS[kind].from && t <= SCENARIOS[kind].to;
       const autoTunnel = kind === "tunnel" && fault;
@@ -1495,11 +1521,11 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const autoTel    = kind === "teleport" && fault;
       const autoRamp   = kind === "frogboil" && fault;
 
+      let fix = null;
       if (autoJam) {
         wasm.gekkzero_push_raw_gnss(monoNs, 22.0, 1, -13.0, 1.5, NaN, NaN, 0, NaN, 0);
-        sim.raw.push(null);
       } else if (autoTunnel || inj.drop) {
-        sim.raw.push(null);
+        // Nothing arrives, not even a report about the radio.
       } else {
         let gx = sim.x + 1.5 * randn(rng), gy = sim.y + 1.5 * randn(rng), gz = sim.z + 2.5 * randn(rng);
         let gvx = sim.vx + 0.2 * randn(rng), gvy = sim.vy + 0.2 * randn(rng);
@@ -1522,7 +1548,7 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
         const [lat, lon, alt] = enuToLla(gx, gy, gz);
         wasm.gekkzero_push_raw_gnss(monoNs, agc, 1, cn0, mad, corr, raim, 6, sep, 11);
         wasm.gekkzero_push_gnss(monoNs, lat, lon, alt, hAcc, gvx, gvy, 0, 1, 0, extDt);
-        sim.raw.push([gx, gy]);
+        fix = [gx, gy];
       }
 
       wasm.gekkzero_step(monoNs);
@@ -1538,15 +1564,18 @@ cargo run --release -p gekkzero-cli -- bench --verify-determinism
       const err = Math.hypot(ex - sim.x, ey - sim.y);
       const none = { hpl: NaN, altMsl: NaN, brg: NaN, err: NaN };
       const sol = { st, nm, hpl, hplOverbound, score, altMsl, brg, fl, err, jam: autoJam, ...(st === 0 ? none : {}) };
-      sim.est.push(st === 0 ? [NaN, NaN, st, NaN] : [ex, ey, st, hpl]); // no position before the first fix
-      sim.sols.push(sol);
+      if (t >= 0) {
+        sim.gt.push([sim.x, sim.y]);
+        sim.raw.push(fix);
+        sim.est.push(st === 0 ? [NaN, NaN, st, NaN] : [ex, ey, st, hpl]); // no position before the first fix
+        sim.sols.push(sol);
+      }
 
       let ticks = 0;
       if (t < sim.dur) {
-        const baseNs = BigInt(t + 1) * 1_000_000_000n;
         for (let k = 1; k <= 100; k++) {
           const tickT = t + k * 0.01;
-          const tickNs = baseNs + BigInt(k) * 10_000_000n;
+          const tickNs = monoNs + BigInt(k) * 10_000_000n;
           pushImuAndBaro(tickT, tickNs, k % 10 === 0);
         }
         ticks = 100;
