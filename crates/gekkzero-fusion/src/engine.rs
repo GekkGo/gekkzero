@@ -118,6 +118,9 @@ pub struct GekkZeroEngine {
     sideways_fixes: u8,
     last_gnss_ns: u64,
     velocity_delay: VelocityDelay,
+    /// Error (m, 1σ, per horizontal axis and vertical) that the fixes behind the present position
+    /// had in common. Atmosphere and reflections change over minutes, so no averaging removes it.
+    common_error: [f64; 2],
     /// Since when GNSS has been arriving without being trusted.
     rejected_since_ns: Option<u64>,
     /// `(mono_ns, utc_ns)` of the last trusted fix.
@@ -166,6 +169,7 @@ impl GekkZeroEngine {
             sideways_fixes: 0,
             last_gnss_ns: 0,
             velocity_delay: VelocityDelay::new(),
+            common_error: [0.0; 2],
             rejected_since_ns: None,
             utc_anchor: None,
             last_gyro: Vec3::ZERO,
@@ -1004,6 +1008,7 @@ impl GekkZeroEngine {
             let drift_m = (meas_enu - self.eskf.p).norm();
             if drift_m > 50.0 {
                 self.eskf.reset_position(meas_enu, r_pos);
+                self.common_error = common_error(g);
                 self.anchor_baro(epoch_ns);
                 continuity_break = drift_m > 200.0;
                 if continuity_break {
@@ -1018,8 +1023,15 @@ impl GekkZeroEngine {
             } else {
                 chi2_threshold(3, Chi2Alpha::P1e5)
             };
+            let before = self.eskf.pos_cov_enu();
             self.eskf
                 .update_gnss_pos(meas_enu, r_pos.scale(repeats), gate);
+            let after = self.eskf.pos_cov_enu();
+            let variances = |cov: Mat3| [cov.0[0][0] + cov.0[1][1], cov.0[2][2]];
+            for (i, fix_error) in common_error(g).into_iter().enumerate() {
+                let share = 1.0 - variances(after)[i] / variances(before)[i];
+                self.common_error[i] += share * (fix_error - self.common_error[i]);
+            }
         }
 
         if action.accept_gnss_vel && g.has_velocity {
@@ -1115,6 +1127,7 @@ impl GekkZeroEngine {
             g.v_acc_m.max(4.0) as f64,
             g.has_velocity.then_some(g.speed_acc_mps.max(0.5) as f64),
         );
+        self.common_error = common_error(g);
         self.state_ns = epoch_ns;
         self.last_gnss_ns = g.mono_ns;
         self.restart_history();
@@ -1166,14 +1179,20 @@ impl GekkZeroEngine {
         };
         // The filter runs behind `mono_ns` by the reorder window, or more if the IMU is silent.
         let age_s = mono_ns.saturating_sub(self.state_ns) as f64 * 1e-9;
-        let (p, cov) = self.eskf.predict_position(age_s);
+        let (p, own_cov) = self.eskf.predict_position(age_s);
+        let [common_h, common_v] = self.common_error;
+        let common_cov = Mat3([
+            [common_h * common_h, 0.0, 0.0],
+            [0.0, common_h * common_h, 0.0],
+            [0.0, 0.0, common_v * common_v],
+        ]);
         let (lat, lon, alt_ell) = origin.enu_to_lla(p);
         let geoid_n = approx_geoid_undulation_m(lat, lon);
         sol.lat_deg = lat;
         sol.lon_deg = lon;
         sol.alt_ellipsoid_m = alt_ell;
         sol.alt_msl_m = alt_ell - geoid_n;
-        sol.cov_enu_m2 = cov.to_row_major_flat();
+        sol.cov_enu_m2 = own_cov.add_mat(common_cov).to_row_major_flat();
         sol.vel_enu_mps = [
             self.eskf.v.x as f32,
             self.eskf.v.y as f32,
@@ -1195,12 +1214,13 @@ impl GekkZeroEngine {
         };
         let (mp_scale, mp_floor_h_m, mp_floor_v_m) = match self.fsm.state {
             IntegrityState::DegradedMultipath => (3.5_f64, 24.0_f64, 18.0_f64),
-            IntegrityState::SuspectSpoof => (1.5, 18.0, 15.0),
+            IntegrityState::SuspectSpoof | IntegrityState::ConfirmedSpoof => (1.5, 18.0, 15.0),
             IntegrityState::RecoveryAcquisition => (1.5, 15.0, 12.0),
             _ => (1.0, 0.0, 0.0),
         };
-        let raw_hpl = k_sigma * max_horizontal_std(&cov) * mp_scale;
-        let raw_vpl = k_sigma * libm::sqrt(cov.0[2][2].max(0.0)) * mp_scale;
+        let scaled_cov = own_cov.scale(mp_scale * mp_scale).add_mat(common_cov);
+        let raw_hpl = k_sigma * max_horizontal_std(&scaled_cov);
+        let raw_vpl = k_sigma * libm::sqrt(scaled_cov.0[2][2].max(0.0));
         sol.hpl_m = raw_hpl.max(mp_floor_h_m) as f32;
         sol.vpl_m = raw_vpl.max(mp_floor_v_m) as f32;
         sol.hpl_is_overbound = self.cfg.capability_tier != CapabilityTier::PvtOnly
@@ -1292,6 +1312,12 @@ fn since_last(
     }
     let (last, then) = reference.replace((now, gain))?;
     (age_s(&then) <= 5.0 + min_age_s).then(|| (last, then, age_s(&then)))
+}
+
+/// See [`GekkZeroEngine::common_error`]: at worst all of the error that the receiver states, as the
+/// radius of a circle and as a height that hold 68 % of the errors.
+fn common_error(g: &GnssFix) -> [f64; 2] {
+    [g.h_acc_m.max(2.0) as f64 / 1.515, g.v_acc_m.max(2.0) as f64]
 }
 
 /// Hosts report a missing accuracy as `0` (Android), a negative number (iOS) or NaN. Each of them
@@ -1906,6 +1932,9 @@ mod tests {
         smoothing_s: f64,
         /// Up to this much is wrong with every reported velocity.
         velocity_noise: f64,
+        /// This much is wrong with every reported position.
+        position_error: Vec3,
+        h_acc_m: f32,
         reported_velocity: Vec3,
     }
 
@@ -1927,6 +1956,8 @@ mod tests {
                 has_velocity: true,
                 smoothing_s: 0.01,
                 velocity_noise: 0.0,
+                position_error: Vec3::ZERO,
+                h_acc_m: 3.0,
                 reported_velocity: Vec3::ZERO,
             }
         }
@@ -1982,7 +2013,7 @@ mod tests {
                     }
                     let mut fix = east_fix(t, 0.0);
                     (fix.lat_deg, fix.lon_deg, fix.alt_ellipsoid_m) =
-                        test_origin().enu_to_lla(self.position);
+                        test_origin().enu_to_lla(self.position + self.position_error);
                     let noise = |x: u64| {
                         let hash = (self.k + x).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40;
                         (hash as f64 / f64::from(1 << 23) - 1.0) * self.velocity_noise
@@ -1990,6 +2021,7 @@ mod tests {
                     let v = self.reported_velocity + Vec3::new(noise(1), noise(2), 0.0);
                     fix.vel_enu_mps = [v.x as f32, v.y as f32, 0.0];
                     fix.has_velocity = self.has_velocity;
+                    fix.h_acc_m = self.h_acc_m;
                     self.eng.push_event(SensorEvent::Gnss(fix));
                 }
                 self.k += 1;
@@ -2055,6 +2087,30 @@ mod tests {
                 trip.drive(10.0, 0.0, assert_nominal);
             }
         }
+    }
+
+    /// Fixes share errors for minutes, so a hundred of them are not ten times as good as one.
+    #[test]
+    fn averaging_does_not_remove_common_errors() {
+        let mut trip = Trip::new(15.0);
+        trip.position_error = Vec3::new(4.0, 3.0, 8.0);
+        // The first fixes are poor. Better ones take their place.
+        trip.h_acc_m = 30.0;
+        trip.drive(5.0, 0.0, |_| {});
+        assert!(trip.eng.common_error[0] > 15.0);
+        trip.h_acc_m = 3.0;
+        trip.drive(100.0, 0.0, |_| {});
+        assert!(trip.eng.common_error[0] < 2.1);
+        let sol = *trip.eng.last_solution();
+        assert!(trip.horizontal_error() > 4.5);
+        assert!(trip.horizontal_error() < f64::from(sol.hpl_m), "{sol:?}");
+        assert!(sol.vpl_m > 8.0 && sol.cov_enu_m2[8] > 25.0, "{sol:?}");
+        // Dead reckoning keeps the error it starts with.
+        let before = trip.eng.common_error;
+        trip.gnss = false;
+        trip.drive(30.0, 0.0, |_| {});
+        assert_eq!(trip.eng.common_error, before);
+        assert!(trip.eng.last_solution().hpl_m > sol.hpl_m);
     }
 
     /// Noise can suggest a lag that the receiver does not have, and in a long bend nothing refutes it.
