@@ -2111,6 +2111,19 @@ mod tests {
         assert_eq!(eng.flush(T0 + 250 * TICK).utc_ns, utc + 250 * TICK);
     }
 
+    /// Whoever forges the position also forges the time.
+    #[test]
+    fn a_rejected_fix_does_not_set_the_clock() {
+        let mut eng = GekkZeroEngine::new(EngineConfig::default());
+        let t = drive_east(&mut eng, 1_000) + TICK;
+        let mut fix = east_fix(t, 5_000.0);
+        fix.utc_ns += 3_600_000_000_000;
+        eng.push_event(SensorEvent::Gnss(fix));
+        let sol = eng.flush(t);
+        assert_ne!(sol.integrity, IntegrityState::Nominal);
+        assert_eq!(sol.utc_ns, t);
+    }
+
     /// A slow IMU leaves the filter up to one of its samples behind a fix.
     #[test]
     fn a_fix_between_two_slow_imu_samples_does_not_push_the_car_ahead() {
@@ -2553,8 +2566,11 @@ mod tests {
         let mut trusted_s = 0;
         for s in 0..350 {
             trip.drive(1.0, 0.0, |_| {});
-            let trusted = trip.eng.last_solution().integrity == IntegrityState::Nominal;
+            let sol = trip.eng.last_solution();
+            let trusted = sol.integrity == IntegrityState::Nominal;
             assert!(!trusted || s > 300, "{s}");
+            // The new start is not proven yet.
+            assert!(trusted || s <= 301 || sol.hpl_m > 1_000.0, "{s}: {sol:?}");
             trusted_s += u32::from(trusted);
         }
         assert!(trusted_s > 0);

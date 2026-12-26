@@ -1693,6 +1693,67 @@ mod tests {
         );
     }
 
+    /// A filter whose position and velocity errors are correlated and differ from axis to axis.
+    fn uneven_filter() -> FejEskf {
+        let mut eskf = FejEskf::new(EskfConfig::default());
+        let v = Vec3::new(12.0, -5.0, 0.3);
+        eskf.initialize(
+            Vec3::new(10.0, 20.0, 3.0),
+            v,
+            Quat::IDENTITY,
+            Quat::IDENTITY,
+        );
+        for i in 0..3 {
+            let (p, v) = (IDX_P + i, IDX_V + i);
+            eskf.cov[p][p] = 4.0 * (1.0 + i as f64);
+            eskf.cov[v][v] = 0.5 * (3.0 - i as f64);
+            eskf.cov[p][v] = 0.6 + 0.2 * i as f64;
+            eskf.cov[v][p] = eskf.cov[p][v];
+        }
+        eskf
+    }
+
+    #[test]
+    fn position_uncertainty_grows_with_that_of_the_velocity() {
+        let before = uneven_filter();
+        let dt = 0.4;
+        let (p, predicted) = before.predict_position(dt);
+        let mut after = before.clone();
+        after.coast(dt);
+        assert_eq!(p, before.p + before.v.scale(dt));
+        for i in 0..3 {
+            let var = |idx: usize, jdx: usize| before.cov[idx + i][jdx + i];
+            let q = COAST_ACCEL_PSD[i];
+            let (pv, vv) = (var(IDX_P, IDX_V), var(IDX_V, IDX_V));
+            let pos = var(IDX_P, IDX_P) + 2.0 * dt * pv + dt * dt * vv + q * dt * dt * dt / 3.0;
+            let cross = pv + dt * vv + q * dt * dt / 2.0;
+            assert!((predicted.0[i][i] - pos).abs() < 1e-9, "{predicted:?}");
+            assert!((after.cov[IDX_P + i][IDX_P + i] - pos).abs() < 1e-9);
+            assert!((after.cov[IDX_P + i][IDX_V + i] - cross).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_new_frame_turns_state_and_covariance_alike() {
+        let before = uneven_filter();
+        let rot = Quat::exp(Vec3::new(0.2, -0.3, 0.9)).to_mat3();
+        let mut after = before.clone();
+        after.change_frame(Vec3::new(1.0, 2.0, 3.0), rot);
+        assert_eq!(after.p, Vec3::new(1.0, 2.0, 3.0));
+        assert!((after.v - rot.mul_vec(before.v)).norm() < 1e-9);
+        // The phone still sees the same velocity.
+        let seen = |eskf: &FejEskf| eskf.q_np.conj().to_mat3().mul_vec(eskf.v);
+        assert!((seen(&after) - seen(&before)).norm() < 1e-9);
+        for (row, col) in [(IDX_P, IDX_P), (IDX_V, IDX_V), (IDX_P, IDX_V)] {
+            let block = |eskf: &FejEskf| {
+                Mat3([0, 1, 2].map(|i| [0, 1, 2].map(|j| eskf.cov[row + i][col + j])))
+            };
+            let expected = rot.mul_mat(block(&before)).mul_mat(rot.transpose());
+            let error = block(&after).sub_mat(expected).0;
+            assert!(error.iter().flatten().all(|e| e.abs() < 1e-9), "{error:?}");
+        }
+    }
+
     /// The variance by which one state adds to the shadow's velocity must equal the square of what
     /// an error in that state does.
     #[test]
