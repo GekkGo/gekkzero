@@ -213,7 +213,7 @@ typedef struct {
  */
 typedef struct {
     uint64_t mono_ns;             /* the now_mono_ns passed in */
-    uint64_t utc_ns;              /* 0 if unknown */
+    uint64_t utc_ns;              /* counted from the last trusted fix, 0 if unknown; not a secure clock */
     double lat_deg;
     double lon_deg;
     double alt_ellipsoid_m;
@@ -235,7 +235,7 @@ typedef struct {
     uint8_t integrity;            /* GEKKZERO_INTEGRITY_* */
     uint8_t nav_mode;             /* GEKKZERO_NAV_* */
     uint8_t capability_tier;      /* GEKKZERO_TIER_* */
-    uint8_t continuity_break;     /* 1 if the position jumped by more than 200 m in this step */
+    uint8_t continuity_break;     /* 1 if the position jumped by more than 200 m or the engine started afresh */
     uint16_t context_flags;       /* GEKKZERO_CTX_* bits */
     uint32_t observability_mask;  /* GEKKZERO_OBS_* bits */
     uint64_t active_fault_reasons; /* GEKKZERO_FAULT_* bits */
