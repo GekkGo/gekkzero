@@ -4,11 +4,11 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::all)]
 
-pub mod align;
+mod align;
 pub mod baro;
 pub mod calib;
 pub mod engine;
-pub mod history;
+mod history;
 pub mod reorder;
 pub mod rest;
 
