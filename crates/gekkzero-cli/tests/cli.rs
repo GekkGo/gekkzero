@@ -109,3 +109,27 @@ fn logged_events_become_a_trace() {
     assert_eq!(code, Some(0));
     assert!(out.starts_with("Read 7 events"), "{out}");
 }
+
+#[test]
+fn replay_says_which_events_the_engine_did_not_use() {
+    let speed = |ns: u64| format!(r#"{{"Speed":{{"mono_ns":{ns},"speed_mps":1,"std_mps":1}}}}"#);
+    let imu = |ns: u64| {
+        format!(r#"{{"Imu":{{"mono_ns":{ns},"accel_mps2":[0,0,9.8],"gyro_rad_s":[0,0,0]}}}}"#)
+    };
+    let hpa = r#"{"Baro":{"mono_ns":1000,"pressure_pa":1010.5}}"#;
+    let lines = [
+        imu(1_000),
+        hpa.into(),
+        speed(1_000),
+        speed(1_766_650_000_000_000_000),
+        imu(10_001_000),
+    ];
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::write(dir.join("unused.jsonl"), lines.join("\n")).unwrap();
+    let (code, _, err) = run(&["record-mcap", "--events", "unused.jsonl"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    let (code, out, _) = run(&["replay", "unused.mcap"]);
+    assert_eq!(code, Some(0));
+    assert!(out.contains("\nRefused events: 1 ("), "{out}");
+    assert!(out.contains("\nDropped events: 1 ("), "{out}");
+}

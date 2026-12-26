@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use gekkzero_core::types::{CapabilityTier, IntegrityState, SensorEvent};
+use gekkzero_core::types::{
+    BaroSample, CapabilityTier, GnssFix, IntegrityState, PositionSolution, RawGnssSummary,
+    SensorEvent,
+};
 use gekkzero_replay::{
     ScenarioKind, generate_scenario, read_events_jsonl, read_scenario_mcap, replay_events,
     write_events_mcap, write_scenario_mcap,
@@ -97,8 +100,9 @@ fn replay_follows_the_imu_clock() {
     let fix = fix.unwrap();
     fix.mono_ns = fix.utc_ns;
 
-    let solutions = replay_events(&events, tier);
-    let (last, steps) = solutions.split_last().unwrap();
+    let replay = replay_events(&events, tier);
+    assert_eq!((replay.refused, replay.dropped), (0, 1));
+    let (last, steps) = replay.solutions.split_last().unwrap();
     assert!(steps.iter().map(|s| s.mono_ns).eq(imu_ns.iter().copied()));
     assert_eq!(last.mono_ns, *imu_ns.last().unwrap());
     assert_eq!(last.integrity, IntegrityState::Nominal);
@@ -108,8 +112,37 @@ fn replay_follows_the_imu_clock() {
 fn replay_works_without_an_imu() {
     let mut events = generate_scenario(ScenarioKind::CleanHighway, 42).events;
     events.retain(|e| matches!(e, SensorEvent::Gnss(_)));
-    let solutions = replay_events(&events, CapabilityTier::PvtOnly);
+    let solutions = replay_events(&events, CapabilityTier::PvtOnly).solutions;
     assert_eq!(solutions.len(), events.len() + 1);
     assert_ne!(solutions.last().unwrap().integrity, IntegrityState::Uninit);
-    assert!(replay_events(&[], CapabilityTier::PvtOnly).is_empty());
+    let empty = replay_events(&[], CapabilityTier::PvtOnly);
+    assert!(empty.solutions.is_empty());
+    // The last events are still in the reorder window when the trace ends.
+    let one = replay_events(&events[..1], CapabilityTier::PvtOnly);
+    assert_ne!(
+        one.solutions.last().unwrap().integrity,
+        IntegrityState::Uninit
+    );
+}
+
+/// A phone may stop its motion sensors in the background while GNSS goes on.
+#[test]
+fn replay_goes_on_after_the_imu_has_stopped() {
+    let mut events = generate_scenario(ScenarioKind::TunnelBlackout60s, 42).events;
+    let end_ns = events.last().unwrap().mono_ns();
+    events.retain(|e| !matches!(e, SensorEvent::Imu(s) if s.mono_ns > 10_000_000_000));
+    // A fix with a wrong clock must not take the replay with it.
+    let mut wrong = *events.last().unwrap();
+    if let SensorEvent::Gnss(GnssFix { mono_ns, .. })
+    | SensorEvent::RawGnss(RawGnssSummary { mono_ns, .. })
+    | SensorEvent::Baro(BaroSample { mono_ns, .. }) = &mut wrong
+    {
+        *mono_ns = 1_766_650_000_000_000_000;
+    }
+    events.push(wrong);
+
+    let replay = replay_events(&events, CapabilityTier::RawGnss);
+    assert_eq!(replay.solutions.last().unwrap().mono_ns, end_ns);
+    let jammed = |s: &PositionSolution| s.integrity == IntegrityState::JammedDenied;
+    assert!(replay.solutions.iter().any(jammed));
 }

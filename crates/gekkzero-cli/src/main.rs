@@ -326,7 +326,8 @@ fn replay(args: &Args, out: &mut impl Write) -> Result<(), Error> {
     } else {
         CapabilityTier::PvtOnly
     });
-    let solutions = replay_events(&events, tier);
+    let replay = replay_events(&events, tier);
+    let solutions = &replay.solutions;
     let start_ns = solutions[0].mono_ns;
     let seconds = |ns: u64| (ns - start_ns) as f64 * 1e-9;
     let end_ns = solutions[solutions.len() - 1].mono_ns;
@@ -360,6 +361,21 @@ fn replay(args: &Args, out: &mut impl Write) -> Result<(), Error> {
             max(&mut run.iter().map(|s| s.hpl_m)),
             max(&mut run.iter().map(|s| s.vpl_m)),
             reason_names(run[0].active_fault_reasons)
+        )?;
+    }
+    if replay.refused > 0 {
+        writeln!(
+            out,
+            "Refused events: {} (impossible values, for example a pressure that is not in Pa)",
+            replay.refused
+        )?;
+    }
+    if replay.dropped > 0 {
+        writeln!(
+            out,
+            "Dropped events: {} (stamped more than 1 s ahead of the others, for example by another \
+             clock, or not logged in the order in which they arrived)",
+            replay.dropped
         )?;
     }
     Ok(())
