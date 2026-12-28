@@ -37,7 +37,18 @@ fn wrong_usage_exits_with_2_and_says_what_is_wrong() {
         (&["frobnicate"][..], "unknown command 'frobnicate'"),
         (&["bench", "--bogus"], "unexpected argument '--bogus'"),
         (&["bench", "extra"], "unexpected argument 'extra'"),
-        (&["bench", "--seed", "x"], "--seed 'x' is not a whole"),
+        (
+            &["bench", "--seed", "x"],
+            "--seed 'x' must be an unsigned 64-bit integer (0..=18446744073709551615)",
+        ),
+        (
+            &["bench", "--seed", "-1"],
+            "--seed '-1' must be an unsigned 64-bit integer (0..=18446744073709551615)",
+        ),
+        (
+            &["bench", "--seed", "18446744073709551616"],
+            "--seed '18446744073709551616' must be an unsigned 64-bit integer (0..=18446744073709551615)",
+        ),
         (&["bench", "--tier", "gold"], "unknown tier 'gold'"),
         (&["record-mcap", "--out"], "--out needs a value"),
         (&["record-mcap", "--out", "--seed"], "--out needs a value"),

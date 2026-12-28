@@ -145,8 +145,12 @@ impl<'a> Args<'a> {
 
     fn seed(&self) -> Result<u64, Error> {
         self.get("--seed").map_or(Ok(42), |v| {
-            v.parse()
-                .map_err(|_| Error::Usage(format!("--seed '{v}' is not a whole number")))
+            v.parse().map_err(|_| {
+                Error::Usage(format!(
+                    "--seed '{v}' must be an unsigned 64-bit integer (0..={})",
+                    u64::MAX
+                ))
+            })
         })
     }
 
@@ -449,4 +453,41 @@ fn reason_names(mut bits: u64) -> String {
         return "-".into();
     }
     found.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Args, Error};
+
+    fn parse_seed(raw: &[&str]) -> Result<u64, Error> {
+        let owned: Vec<String> = raw.iter().map(|s| (*s).to_string()).collect();
+        Args::parse(&owned, &["--seed"], &[], 0)?.seed()
+    }
+
+    #[test]
+    fn seed_accepts_default_zero_and_u64_max() {
+        assert_eq!(parse_seed(&[]).unwrap_or_else(|_| panic!()), 42);
+        assert_eq!(parse_seed(&["--seed", "0"]).unwrap_or_else(|_| panic!()), 0);
+        let max = u64::MAX.to_string();
+        assert_eq!(
+            parse_seed(&["--seed", &max]).unwrap_or_else(|_| panic!()),
+            u64::MAX
+        );
+    }
+
+    #[test]
+    fn seed_rejects_invalid_values_with_range() {
+        for bad in ["-1", "x", "18446744073709551616"] {
+            match parse_seed(&["--seed", bad]) {
+                Err(Error::Usage(msg)) => {
+                    assert!(
+                        msg.contains(&format!("--seed '{bad}'"))
+                            && msg.contains("unsigned 64-bit integer"),
+                        "{bad}: {msg}"
+                    );
+                }
+                _ => panic!("expected usage error for {bad}"),
+            }
+        }
+    }
 }
