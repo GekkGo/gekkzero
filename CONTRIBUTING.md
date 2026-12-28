@@ -78,6 +78,13 @@ python3 scripts/check_release.py
 cargo deny check  # when dependencies change
 ```
 
+The `tests/properties.rs` of three crates feed seeded random input to the readers of tiles, traces and C structs. A failing test prints its seed last. Repeat that seed alone, or try more seeds than CI does:
+
+```bash
+GEKKZERO_SEEDS=17..18 cargo test --locked -p gekkzero-graphc --test properties
+GEKKZERO_SEEDS=0..20000 cargo test --locked --release -p gekkzero-graphc -p gekkzero-replay -p gekkzero-ffi --test properties
+```
+
 If you touch `crates/gekkzero-ffi/`, also run the commands of the CI step "C header and static library": they compile, link and run the C sample against `gekkzero.h`, as C11 and as C++11. If you touch `crates/gekkzero-wasm/` or the engine, `./demo/build.sh` rebuilds the browser demo.
 
 Every crate carries copies of the license files, because a published crate contains only its own folder. After changing one of them, run `python3 scripts/check_release.py --fix-licenses`. A new crate also needs a README of its own.

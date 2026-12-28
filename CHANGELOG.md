@@ -5,6 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Property tests feed seeded random and damaged input to the tile reader, the road matcher, the trace readers and the C ABI ([#11](https://github.com/GekkGo/gekkzero/issues/11)).
+
 ## [0.3.0] - 2026-12-28
 
 The first version prepared for crates.io. See [Upgrading from 0.2.0](#upgrading-from-020) for what breaks.
