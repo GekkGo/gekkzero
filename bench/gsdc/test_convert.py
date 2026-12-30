@@ -259,3 +259,39 @@ class Metrics(unittest.TestCase):
         empty = convert.score(truth, [])
         for key in ("rms_m", "max_m", "hpl_fraction", "overbound_fraction"):
             self.assertIsNone(empty[key])
+
+    def test_offset_summary_uses_final_matches(self):
+        truth = [
+            dict(UnixTimeMillis=str(t), LatitudeDegrees=0, LongitudeDegrees=0)
+            for t in (1000, 2000, 3000, 4000, 5000, 6000)
+        ]
+
+        def solution(mono, utc_ns):
+            return dict(mono_ns=mono, utc_ns=utc_ns, lat_deg=0, lon_deg=0, hpl_m=3.5, overbound="false")
+
+        ms = 1_000_000
+        report = convert.score(
+            truth,
+            [
+                solution(1, 1000 * ms),  # exact match, 0 ms
+                solution(2, 2050 * ms),  # first candidate for 2000 ms, 50 ms
+                solution(3, 2000 * ms - 10 * ms),  # closer replacement, 10 ms
+                solution(4, 3005 * ms),  # same flush timestamp: earlier row dropped
+                solution(4, 3030 * ms),  # last row at the flush timestamp wins, 30 ms
+                solution(5, 4000 * ms - 99_999_999),  # just inside MATCH_NS
+                solution(6, 5000 * ms + 100 * ms),  # exactly at MATCH_NS
+                solution(7, 6000 * ms + 100 * ms + 1),  # just outside MATCH_NS
+            ],
+        )
+        self.assertEqual(report["matched"], 5)
+        self.assertAlmostEqual(report["offset"]["median_abs_ms"], 30)
+        self.assertAlmostEqual(report["offset"]["max_abs_ms"], 100)
+        self.assertEqual(report["offset"]["unmatched_reference"], 1)
+
+    def test_offset_summary_is_null_without_matches(self):
+        truth = [dict(UnixTimeMillis="1000", LatitudeDegrees=0, LongitudeDegrees=0)]
+        report = convert.score(truth, [])
+        self.assertEqual(
+            report["offset"],
+            dict(median_abs_ms=None, max_abs_ms=None, unmatched_reference=1),
+        )
