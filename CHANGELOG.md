@@ -20,6 +20,9 @@ A maintenance release. The nine benchmark digests are the same as with 0.3.0, an
 - Python bindings in [`python/`](python/README.md), with their own version and [changelog](python/CHANGELOG.md): replay of recordings, live measurements, the simulated drives, and export to NumPy and pandas ([#94](https://github.com/GekkGo/gekkzero/pull/94)).
 - `bench/gsdc`: the score reports the median and largest time offset between solutions and reference epochs ([#101](https://github.com/GekkGo/gekkzero/pull/101) by [@jay23606](https://github.com/jay23606)).
 
+### Changed
+- `gekkzero-graphc inspect` says that it takes one file when it is given more ([#103](https://github.com/GekkGo/gekkzero/pull/103) by [@Henry-lge](https://github.com/Henry-lge)).
+
 ### Demo
 - Home and End move between the code tabs ([#93](https://github.com/GekkGo/gekkzero/pull/93) by [@jay23606](https://github.com/jay23606)), Escape returns the focus to the menu button ([#89](https://github.com/GekkGo/gekkzero/pull/89) by [@jay23606](https://github.com/jay23606)), and the result tables have accessible names ([#77](https://github.com/GekkGo/gekkzero/pull/77) by [@sarthakshetty94](https://github.com/sarthakshetty94)).
 
