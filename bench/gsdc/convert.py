@@ -6,6 +6,7 @@ import csv
 import itertools
 import json
 import math
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -268,6 +269,9 @@ def score(truth, solutions):
             flagged += 1
             flagged_covered += error <= hpl
     n = len(errors)
+    # Offsets are the absolute time differences of the final matches, in milliseconds.
+    # They show timing closeness only; they cannot measure position accuracy.
+    offsets = [delta / 1_000_000 for delta, _ in matched.values()]
     return dict(
         matched=n,
         reference=len(times),
@@ -278,6 +282,11 @@ def score(truth, solutions):
         overbound=flagged,
         overbound_covered=flagged_covered,
         overbound_fraction=flagged_covered / flagged if flagged else None,
+        offset=dict(
+            median_abs_ms=statistics.median(offsets) if offsets else None,
+            max_abs_ms=max(offsets, default=None),
+            unmatched_reference=len(times) - n,
+        ),
     )
 
 

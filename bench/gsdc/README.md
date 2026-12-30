@@ -74,3 +74,8 @@ over all matches. `overbound_fraction` uses only the subset where the engine set
 receiver accuracies can make the radii very wide. Neither fraction certifies a
 protection level. Empty denominators and unavailable errors are JSON `null`.
 Without a reference file, the trace is still written and the metrics are unavailable.
+
+`offset` describes the final matches: `median_abs_ms` and `max_abs_ms` are absolute
+time differences from the reference epochs in milliseconds, and `unmatched_reference`
+counts reference epochs without a match. Small offsets only show that the timestamps
+are close. They do not measure position accuracy. Missing values are JSON `null`.
