@@ -41,6 +41,8 @@ jobs:
       - run: cargo test --locked --workspace --exclude gekkzero-wasm --release
       - run: cargo package --locked --workspace --exclude gekkzero-wasm
       - run: python3 scripts/check_release.py --packages
+      # Packaging alone does not notice a crate that cargo would refuse to upload.
+      - run: cargo publish --locked --workspace --dry-run
 
   publish:
     needs: check
@@ -66,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           crates=$(cargo metadata --locked --no-deps --format-version 1 |
-            jq -r '.packages[] | select(.name != "gekkzero-wasm") | "\(.name) \(.version)"')
+            jq -r '.packages[] | select(.publish != []) | "\(.name) \(.version)"')
           missing=()
           while read -r name version; do
             status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
