@@ -5,9 +5,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-30
+
+A maintenance release. The nine benchmark digests are the same as with 0.3.0, and no public item of the Rust API or of the C ABI has changed.
+
+### Known limitations
+- **After a GNSS outage, a false position can be trusted.** A signal that returns at a wrong position, with velocities that fit the drive, can be reported as `Nominal` with a radius that does not reach the true position. 0.3.0 does the same, and this release does not fix it. Right after an outage, do not rely on `Nominal` or `hpl_m` alone: compare with a source other than GNSS.
+- False spoofing alarms when GNSS returns after an outage ([#20](https://github.com/GekkGo/gekkzero/issues/20)) and on wrong receiver speeds ([#21](https://github.com/GekkGo/gekkzero/issues/21)), long rejection of valid fixes after a bad speed reading ([#22](https://github.com/GekkGo/gekkzero/issues/22)), and missed gradual pulls ([#24](https://github.com/GekkGo/gekkzero/issues/24)) remain open.
+
+### Performance
+- Processing an IMU sample costs about a tenth of what it did: the covariance is propagated in place over the non-zero blocks only ([#76](https://github.com/GekkGo/gekkzero/pull/76) by [@null-pointer-craft](https://github.com/null-pointer-craft)). With `imu_bench` on an Apple M1 Pro the median fell from 21.4 to 2.2 µs.
+
 ### Added
-- Python bindings in [`python/`](python/README.md), with their own version and [changelog](python/CHANGELOG.md): replay of recordings, live measurements, the simulated drives, and export to NumPy and pandas. They are not on PyPI yet. The Rust crates are unchanged.
-- Property tests feed seeded random and damaged input to the tile reader, the road matcher, the trace readers and the C ABI ([#11](https://github.com/GekkGo/gekkzero/issues/11)).
+- Python bindings in [`python/`](python/README.md), with their own version and [changelog](python/CHANGELOG.md): replay of recordings, live measurements, the simulated drives, and export to NumPy and pandas ([#94](https://github.com/GekkGo/gekkzero/pull/94)).
+- `bench/gsdc`: the score reports the median and largest time offset between solutions and reference epochs ([#101](https://github.com/GekkGo/gekkzero/pull/101) by [@jay23606](https://github.com/jay23606)).
+
+### Demo
+- Home and End move between the code tabs ([#93](https://github.com/GekkGo/gekkzero/pull/93) by [@jay23606](https://github.com/jay23606)), Escape returns the focus to the menu button ([#89](https://github.com/GekkGo/gekkzero/pull/89) by [@jay23606](https://github.com/jay23606)), and the result tables have accessible names ([#77](https://github.com/GekkGo/gekkzero/pull/77) by [@sarthakshetty94](https://github.com/sarthakshetty94)).
+
+### Tests
+- Property tests feed seeded random and damaged input to the tile reader, the road matcher, the trace readers and the C ABI ([#74](https://github.com/GekkGo/gekkzero/pull/74) by [@Nitjsefnie](https://github.com/Nitjsefnie)).
+- More tests of the phone log converter and the UrbanNav tools ([#78](https://github.com/GekkGo/gekkzero/pull/78), [#79](https://github.com/GekkGo/gekkzero/pull/79), [#92](https://github.com/GekkGo/gekkzero/pull/92) by [@daoyyy7777](https://github.com/daoyyy7777), [#102](https://github.com/GekkGo/gekkzero/pull/102) by [@namanraii](https://github.com/namanraii)).
+- Tests of the demo, the Python tools and more of the engine, with statement coverage ([#85](https://github.com/GekkGo/gekkzero/pull/85)).
+
+### Build and release
+- The crates can be published with crates.io Trusted Publishing, release tags are signed, and the release files include an attested source archive ([#86](https://github.com/GekkGo/gekkzero/pull/86)).
+- The publish workflow no longer tries to upload `gekkzero-ffi`, which is not published, and it dry-runs the upload before asking for approval.
+- The copied JavaScript and fonts are recorded and checked in CI ([#84](https://github.com/GekkGo/gekkzero/pull/84)).
+
+### Documentation
+- A top-level [LICENSE](LICENSE), [governance](GOVERNANCE.md), the [roadmap](docs/ROADMAP.md) and a security assurance case ([#80](https://github.com/GekkGo/gekkzero/pull/80), [#82](https://github.com/GekkGo/gekkzero/pull/82), [#83](https://github.com/GekkGo/gekkzero/pull/83)).
+
+### Compatibility
+- Rust 1.85 or later, as before. No dependency of the published crates has changed.
+- C ABI version 2 and road tiles `.ggtile` v2, as before.
 
 ## [0.3.0] - 2026-12-28
 

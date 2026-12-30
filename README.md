@@ -743,6 +743,7 @@ erDiagram
 - The benchmark table comes from simulated drives. The [recorded drives](#on-recorded-drives) are few, none of them is from the Gulf, and their results name the engine commit they were made with. More recorded drives with reference positions are the most valuable missing piece.
 - The road matcher is wired into the Rust engine (`update_map_match_*` / `apply_map_match_*`); C ABI/WASM bindings and a full-city OSM compiler are not built yet.
 - On a single-antenna phone, detection of a well-matched false signal cannot be guaranteed.
+- After a GNSS outage, a signal that returns at a wrong position can be reported as `Nominal` with a radius that does not reach the true position. Do not rely on `Nominal` alone right after an outage.
 - Not certified for safety-of-life use.
 - Planned work and what is out of scope: [roadmap](docs/ROADMAP.md). How decisions are made: [governance](GOVERNANCE.md).
 
@@ -767,7 +768,7 @@ Check [which tests to run](CONTRIBUTING.md#what-to-check) for your change. Befor
 
 We’d love to hear what you’re building. Share your project in [Show and tell](https://github.com/GekkGo/gekkzero/discussions/categories/show-and-tell) and let us know if we can feature it here.
 
-A mention is always welcome. For research using v0.3.0, cite the [archived release](https://doi.org/10.5281/zenodo.25706160) using [CITATION.cff](CITATION.cff). The [project DOI](https://doi.org/10.5281/zenodo.25706159) links to the latest archived version. Mentions and citations are optional. The [license terms](#license-and-data-hygiene) still apply.
+A mention is always welcome. For research, cite the version you used, with [CITATION.cff](CITATION.cff) and the DOI of that version on Zenodo: v0.3.0 is [10.5281/zenodo.25706160](https://doi.org/10.5281/zenodo.25706160). The [project DOI](https://doi.org/10.5281/zenodo.25706159) links to the latest archived version. Mentions and citations are optional. The [license terms](#license-and-data-hygiene) still apply.
 
 ## Documentation and license
 
