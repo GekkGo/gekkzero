@@ -41,6 +41,10 @@ fn run(args: &[OsString]) -> Result<String, String> {
         }
         (Some("inspect"), 2) => inspect(Path::new(&args[1])),
         (Some("inspect"), 1) => Err(format!("inspect needs a file\n\n{USAGE}")),
+        (Some("inspect"), n) => Err(format!(
+            "inspect expects one file, but got {}\n\n{USAGE}",
+            n - 1
+        )),
         (Some(option), _) if option.starts_with('-') => {
             Err(format!("unknown option {option}\n\n{USAGE}"))
         }

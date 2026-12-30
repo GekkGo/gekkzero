@@ -58,6 +58,23 @@ fn a_written_archive_can_be_inspected() {
 }
 
 #[test]
+fn inspect_takes_one_file() {
+    let names = ["extra_first.ggtile", "extra_second.ggtile"];
+    for name in names {
+        let _ = std::fs::remove_file(tmp(name)); // Left by an earlier failed run
+    }
+    let (ok, out, err) = run(&["inspect", names[0], names[1]]);
+    assert!(!ok && out.is_empty(), "{out}");
+    assert!(
+        err.starts_with("error: inspect expects one file, but got 2\n") && err.contains("Usage:"),
+        "{err}"
+    );
+    for name in names {
+        assert!(!tmp(name).exists(), "{name}");
+    }
+}
+
+#[test]
 fn problems_are_reported_as_errors() {
     let (ok, _, err) = run(&["no/such/directory/x.ggtile"]);
     assert!(
