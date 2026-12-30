@@ -255,6 +255,71 @@ test("the page and the host headers state the same content security policy", () 
   assert.match(inPage, /default-src 'none'; script-src 'self' 'wasm-unsafe-eval';/);
 });
 
+test("Home and End jump to the first and last code tab", async () => {
+  const page = await openPage({ reducedMotion: true });
+  await page.tabs[0].fire("keydown", { key: "End" });
+  assert.equal(page.tabs[2].getAttribute("aria-selected"), "true");
+  assert.equal(page.tabs[2].focused, true);
+  assert.equal(page.$("code-c").hidden, false);
+  assert.equal(page.tabs[2].tabIndex, 0);
+  assert.equal(page.tabs[0].tabIndex, -1);
+  await page.tabs[2].fire("keydown", { key: "Home" });
+  assert.equal(page.tabs[0].getAttribute("aria-selected"), "true");
+  assert.equal(page.tabs[0].focused, true);
+  assert.equal(page.tabs[2].getAttribute("aria-selected"), "false");
+});
+
+test("Home and End work from the Rust tab, and Left wraps from the first tab", async () => {
+  const page = await openPage({ reducedMotion: true });
+  await page.tabs[1].fire("click");
+  await page.tabs[1].fire("keydown", { key: "ArrowLeft" });
+  assert.equal(page.tabs[0].getAttribute("aria-selected"), "true");
+  assert.equal(page.tabs[0].focused, true);
+  assert.equal(page.$("code-start").hidden, false);
+  assert.equal(page.$("code-rust").hidden, true);
+  assert.equal(page.tabs[0].tabIndex, 0);
+  assert.equal(page.tabs[1].tabIndex, -1);
+  await page.tabs[0].fire("keydown", { key: "End" });
+  assert.equal(page.tabs[2].getAttribute("aria-selected"), "true");
+  assert.equal(page.tabs[2].focused, true);
+  assert.equal(page.$("code-c").hidden, false);
+  assert.equal(page.$("code-start").hidden, true);
+  assert.equal(page.tabs[2].tabIndex, 0);
+  assert.equal(page.tabs[0].tabIndex, -1);
+  await page.tabs[2].fire("keydown", { key: "Home" });
+  assert.equal(page.tabs[0].getAttribute("aria-selected"), "true");
+  assert.equal(page.tabs[0].focused, true);
+  assert.equal(page.$("code-start").hidden, false);
+  assert.equal(page.$("code-c").hidden, true);
+  assert.equal(page.tabs[0].tabIndex, 0);
+  assert.equal(page.tabs[2].tabIndex, -1);
+  await page.tabs[0].fire("keydown", { key: "ArrowLeft" });
+  assert.equal(page.tabs[2].getAttribute("aria-selected"), "true");
+  assert.equal(page.tabs[2].focused, true);
+  assert.equal(page.$("code-c").hidden, false);
+});
+
+// Regression: Ctrl+End, Alt+Left and similar browser shortcuts were taken over by the code tabs.
+test("modified keys do not switch the code tabs", async () => {
+  const page = await openPage({ reducedMotion: true });
+  await page.tabs[0].fire("click");
+  for (const event of [
+    { key: "End", ctrlKey: true },
+    { key: "Home", ctrlKey: true },
+    { key: "ArrowLeft", altKey: true },
+    { key: "ArrowRight", metaKey: true },
+    { key: "End", shiftKey: true },
+  ]) {
+    let prevented = false;
+    await page.tabs[0].fire("keydown", { ...event, preventDefault() { prevented = true; } });
+    assert.equal(prevented, false, JSON.stringify(event));
+    assert.equal(page.tabs[0].getAttribute("aria-selected"), "true", JSON.stringify(event));
+    assert.notEqual(page.tabs[2].focused, true, JSON.stringify(event));
+    assert.equal(page.tabs[2].getAttribute("aria-selected"), "false", JSON.stringify(event));
+    assert.equal(page.$("code-start").hidden, false, JSON.stringify(event));
+  }
+});
+
 // Regression: the map had no text alternative, the tables could not be scrolled from the keyboard
 // and there was no way past the navigation.
 test("the map is described, wide tables take focus and the navigation can be skipped", () => {

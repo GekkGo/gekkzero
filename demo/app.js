@@ -405,10 +405,16 @@
   tabs.forEach((tab, i) => {
     tab.addEventListener("click", () => selectTab(tab));
     tab.addEventListener("keydown", (e) => {
-      const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-      if (!step) return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const n = tabs.length;
+      const next = {
+        ArrowRight: tabs[(i + 1) % n],
+        ArrowLeft: tabs[(i - 1 + n) % n],
+        Home: tabs[0],
+        End: tabs[n - 1],
+      }[e.key];
+      if (!next) return;
       e.preventDefault();
-      const next = tabs[(i + step + tabs.length) % tabs.length];
       next.focus();
       selectTab(next);
     });
