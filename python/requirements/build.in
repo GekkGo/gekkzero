@@ -1,0 +1,8 @@
+# Build the wheels and check them. CI installs build.txt, which adds the hashes:
+# uv pip compile --universal --python-version 3.13 --generate-hashes build.in -o build.txt
+abi3audit
+maturin
+packaging
+twine
+# Links the Linux wheels against an old glibc.
+ziglang

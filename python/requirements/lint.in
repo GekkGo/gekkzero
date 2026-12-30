@@ -1,0 +1,7 @@
+# Check style and types. CI installs lint.txt, which adds the hashes:
+# uv pip compile --universal --python-version 3.13 --generate-hashes lint.in -o lint.txt
+mypy
+pyright
+ruff
+# What the types refer to.
+-r test.in

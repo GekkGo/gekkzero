@@ -1,0 +1,53 @@
+"""The code in the README and the examples has to run."""
+
+import json
+import re
+import runpy
+import sys
+from pathlib import Path
+
+import pytest
+
+import gekkzero
+
+ROOT = Path(__file__).parents[1]
+EXAMPLES = sorted((ROOT / "examples").glob("*.py"))
+
+
+def test_readme(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    gekkzero.write_mcap("drive.mcap", gekkzero.simulate("teleport_spoof").events)
+    blocks = re.findall(r"^```python\n(.*?)^```", (ROOT / "README.md").read_text("utf-8"), re.S | re.M)
+    assert len(blocks) == 5
+    names = {}
+    for block in blocks:
+        exec(compile(block, "README.md", "exec"), names)
+    out = capsys.readouterr().out
+    # What the text says about the tunnel.
+    states = [str(c.solution.integrity) for c in gekkzero.integrity_changes(names["drive"].solutions)]
+    assert states == ["NOMINAL", "JAMMED_DENIED", "RECOVERY_ACQUISITION", "NOMINAL"]
+    assert names["solution"].has_position and "CONFIRMED_SPOOF" in out
+
+
+@pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.stem)
+def test_example(path, tmp_path, monkeypatch, capsys):
+    arguments = []
+    if path.stem.startswith("plot"):
+        pytest.importorskip("matplotlib")
+        arguments = ["plot.png"]  # a file instead of a window
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", [str(path), *arguments])
+    runpy.run_path(str(path), run_name="__main__")
+    assert capsys.readouterr().out or (tmp_path / "plot.png").stat().st_size > 0
+
+
+def test_notebook(monkeypatch, capsys):
+    pytest.importorskip("matplotlib").use("agg")
+    monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
+    notebook = json.loads((ROOT / "examples/tunnel.ipynb").read_text("utf-8"))
+    code = [cell for cell in notebook["cells"] if cell["cell_type"] == "code"]
+    assert not any(cell["outputs"] for cell in code), "clear the output before committing"
+    names = {}
+    for cell in code:
+        exec(compile("".join(cell["source"]), "tunnel.ipynb", "exec"), names)
+    assert "RECOVERY_ACQUISITION" in capsys.readouterr().out

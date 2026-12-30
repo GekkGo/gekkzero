@@ -1,0 +1,45 @@
+[package]
+name = "gekkzero-python"
+description = "Native module of the Python package gekkzero."
+# The version of the Python package. It is independent of the engine's.
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85.0"
+license = "Apache-2.0 OR MIT"
+authors = ["GekkGo Contributors"]
+repository = "https://github.com/GekkGo/gekkzero"
+homepage = "https://zero.gekkgo.com"
+# Goes to PyPI as a wheel, never to crates.io.
+publish = false
+autoexamples = false
+autotests = false
+
+[lib]
+name = "_native"
+path = "rust/lib.rs"
+crate-type = ["cdylib"]
+doc = false
+
+[dependencies]
+pyo3 = { version = "0.30.1", features = ["abi3-py311"] }
+gekkzero-core = { version = "0.3.0", path = "../crates/gekkzero-core" }
+gekkzero-fusion = { version = "0.3.0", path = "../crates/gekkzero-fusion" }
+gekkzero-replay = { version = "0.3.0", path = "../crates/gekkzero-replay" }
+
+# Prints what the Rust engine computes, for tests/test_equivalence.py.
+[[example]]
+name = "reference"
+path = "tests/reference.rs"
+
+# Like the engine's release profile, except that a panic has to unwind: PyO3 turns it into a Python
+# exception, while "abort" would end the interpreter of the caller.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+opt-level = 3
+strip = "symbols"
+
+# Not a member of the engine's workspace: building the engine needs no Python, and only the root of a
+# workspace can choose the panic strategy.
+[workspace]

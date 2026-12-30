@@ -1,0 +1,121 @@
+# Checks of python/. They run only for changes of it, or of the engine crates that it contains.
+name: Python
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - python/**
+      - crates/gekkzero-anti-spoof/**
+      - crates/gekkzero-core/**
+      - crates/gekkzero-fusion/**
+      - crates/gekkzero-graph/**
+      - crates/gekkzero-replay/**
+      - scripts/*python*.py
+      - .github/workflows/python-*.yml
+  pull_request:
+    paths:
+      - python/**
+      - crates/gekkzero-anti-spoof/**
+      - crates/gekkzero-core/**
+      - crates/gekkzero-fusion/**
+      - crates/gekkzero-graph/**
+      - crates/gekkzero-replay/**
+      - scripts/*python*.py
+      - .github/workflows/python-*.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Style, types and tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      package: ${{ steps.changes.outputs.package }}
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: python
+      - run: python ../scripts/check_python_release.py
+      - run: python ../scripts/python_third_party.py --check
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --release --all-targets -- -D warnings
+      - run: python -m pip install --require-hashes -r requirements/lint.txt
+      - run: ruff check && ruff format --check
+      - run: python -m pip install . --no-deps
+      - run: mypy
+      - run: python -m mypy.stubtest gekkzero --mypy-config-file pyproject.toml --allowlist tests/stubtest-allowlist.txt
+      - run: pyright --pythonpath "$(command -v python)" src
+      - run: python -m pytest
+      # A pull request that only changes the engine does not need wheels for every system.
+      - id: changes
+        run: |
+          if git diff --quiet HEAD^1 -- . ../scripts ../.github/workflows; then
+            echo package=false >> "$GITHUB_OUTPUT"
+          else
+            echo package=true >> "$GITHUB_OUTPUT"
+          fi
+
+  msrv:
+    name: Minimum supported Rust version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: msrv
+        run: sed -n 's/^rust-version = "\(.*\)"/version=\1/p' python/Cargo.toml >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - run: cargo check --locked --all-targets
+        working-directory: python
+
+  dependencies:
+    name: Dependencies (${{ matrix.checks }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        checks:
+          - bans licenses sources
+          - advisories
+    # A new advisory must not block unrelated pull requests.
+    continue-on-error: ${{ matrix.checks == 'advisories' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          manifest-path: python/Cargo.toml
+          command: check ${{ matrix.checks }}
+
+  package:
+    name: Package
+    needs: check
+    if: github.event_name == 'push' || needs.check.outputs.package == 'true'
+    uses: ./.github/workflows/python-build.yml

@@ -6,7 +6,7 @@ under [narrow conditions](https://crates.io/policies), so every check comes befo
 You need Cargo 1.90 or later, Python 3.11 or later, and [`cargo-semver-checks`](https://crates.io/crates/cargo-semver-checks).
 Words in capitals, such as `VERSION`, stand for your own values.
 
-Four version numbers are independent of each other. A release changes only the first one:
+Five version numbers are independent of each other. A release changes only the first one:
 
 | Version | Where |
 | --- | --- |
@@ -14,6 +14,7 @@ Four version numbers are independent of each other. A release changes only the f
 | C ABI | `GEKKZERO_ABI_VERSION` in `gekkzero-ffi` and `gekkzero.h` |
 | Road tiles | `GGTILE_VERSION` in `gekkzero-graph` |
 | Traces | the topic `gekkzero.v1.raw` in `gekkzero-replay` |
+| Python package | `version` in `python/Cargo.toml`, see [Python package](#python-package) |
 
 ## Accounts and access
 
@@ -43,8 +44,9 @@ account. These need the access holder of the [table above](#accounts-and-access)
 ## 1. Prepare
 
 1. Set the version in `Cargo.toml`: once in `workspace.package`, and in every `gekkzero-*` line of
-   `workspace.dependencies`. Run `cargo update --workspace` so that `Cargo.lock` follows. Before `1.0`, a breaking
-   change needs a new minor version, and all crates share one version.
+   `workspace.dependencies`. Run `cargo update --workspace` so that `Cargo.lock` follows. Do the same for the
+   `gekkzero-*` lines in `python/Cargo.toml`, in `python/`. Before `1.0`, a breaking change needs a new minor version,
+   and all crates share one version.
 2. Update `version` in `CITATION.cff` and the section of the version in `CHANGELOG.md`.
 3. Compare the public API with the last release, for each library that it already had:
 
@@ -228,3 +230,46 @@ The **concept DOI** always leads to the newest version: use it in `README.md`.
 2. Add the version DOI to `CITATION.cff` as `doi:` in a pull request. The archived copy cannot contain its own DOI. Remove
    it when you prepare the next version.
 3. Add badges for crates.io, docs.rs and the DOI now that they lead somewhere, and update the website.
+
+## Python package
+
+`python/` is published on [PyPI](https://pypi.org) by [its own workflow](../.github/workflows/python-release.yml). A file
+on PyPI can never be replaced, and a version number is used up even if the version is deleted.
+
+Its version does not follow the engine's, so that a fix of the bindings needs no release of the crates. Before `1.0`, a
+breaking change of the Python interface needs a new minor version. So does a new engine that changes results.
+
+Once, before the first release:
+
+1. In the repository settings create the environments `testpypi` and `pypi`. Allow only the branch `main`, and require
+   the approval of the maintainers.
+2. On [test.pypi.org](https://test.pypi.org/manage/account/publishing/) and
+   [pypi.org](https://pypi.org/manage/account/publishing/), which have separate accounts, add a pending publisher: project
+   `gekkzero`, owner `GekkGo`, repository `gekkzero`, workflow `python-release.yml`, and the environment `testpypi` or
+   `pypi`. This does not reserve the name.
+
+For each release:
+
+1. Release the engine first if it has changed. The package names an engine version, and the workflow refuses to publish while
+   the crates in it differ from the tag of that version.
+2. In a pull request set the version in `python/Cargo.toml`, run `cargo update --workspace` in `python/`, and put the date
+   and the engine into `python/CHANGELOG.md`. `python/README.md` becomes the page on PyPI: its section on installation has
+   to be right for the moment after the release. `python3 scripts/check_python_release.py --version VERSION` finds what is
+   missing.
+3. Run **Publish Python package** on `main` with the full commit ID and the version, first without `publish`.
+4. Run it with `publish`. Approve `testpypi`, then try that package in an empty folder:
+
+   ```bash
+   python3 -m venv try && try/bin/python -m pip install --index-url https://test.pypi.org/simple/ gekkzero==VERSION
+   try/bin/python -c "import gekkzero; print(gekkzero.__version__, gekkzero.ENGINE_COMMIT, gekkzero.simulate())"
+   ```
+
+   Approve `pypi` in the same run if this works, and reject it if not. The approval can wait for up to 30 days. The job
+   compares the SHA-256 of every file with TestPyPI, and uploads only if both have exactly the same files. Nothing is
+   built between the two. A second run would build other files, so TestPyPI refuses them: after a rejected version,
+   raise the version number.
+5. Sign and push the tag `python-vVERSION` on that commit, as for the [crates](#4-create-the-github-release). No workflow
+   reacts to it.
+
+If a version is broken, yank it on PyPI under Manage, Releases: `pip` then installs it only for those who ask for exactly
+this version. Do not delete it. Publish a fixed version with a new number.

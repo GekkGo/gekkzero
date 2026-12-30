@@ -6,11 +6,13 @@ What GekkZero reuses, how it is watched for vulnerabilities and how it is update
 | --- | --- | --- | --- |
 | Rust crates | `Cargo.toml`, `Cargo.lock` | `cargo deny check advisories` on every pull request and push to `main`, GitHub dependency review, Dependabot alerts | Dependabot pull requests weekly, or `cargo update -p NAME` |
 | GitHub Actions | `.github/workflows/`, pinned to commit IDs | Dependabot | Dependabot pull requests weekly |
+| Rust crates of the Python bindings (PyO3, and those of the engine) | `python/Cargo.toml`, `python/Cargo.lock` | The same `cargo deny` checks in the workflow **Python**, dependency review, Dependabot alerts | Dependabot pull requests weekly |
+| Python tools that build and test the bindings | `python/requirements/*.in`, with hashes in `*.txt` | Dependabot alerts | Dependabot pull requests monthly, or the command at the top of each `.in` file |
 | Python (NumPy, bench tools only) | `bench/requirements.txt` | Dependabot alerts | Dependabot pull requests weekly |
 | JavaScript and fonts copied into the website | [`demo/vendored.json`](../demo/vendored.json), `demo/vendor/package.json` | Dependabot alerts for npm packages; `scripts/check_vendored.py --advisories` in CI | By hand, below |
 | Build tools (Rust toolchain, a C compiler, Python) | [Contributor guide](../CONTRIBUTING.md) | Their own projects | The toolchain that CI installs |
 
-The software that hosts use, the Rust libraries, C library and WebAssembly module, contains Rust crates only.
+The software that hosts use, the Rust libraries, C library and WebAssembly module, contains Rust crates only. The Python package adds PyO3 and has no required Python dependency. Its wheels contain C code of zstd and LZ4, through the crates that read MCAP files. `python/THIRD-PARTY-LICENSES.txt` holds the licenses of everything compiled into them.
 
 The three.js files were compared with the published package and are identical. The font digests record the copies in this repository; they were not compared with an upstream download.
 
