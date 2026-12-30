@@ -14,6 +14,29 @@ FIXTURE = Path(__file__).parent / "fixture"
 
 
 class Conversion(unittest.TestCase):
+    def test_raw_row_before_header_names_missing_type(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "gnss_log.txt"
+            path.write_text("Raw,42,7\n# Raw,TimeNanos,Svid\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing Raw header"):
+                list(convert.rows(path))
+
+    def test_repeated_raw_headers_replace_column_order(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "gnss_log.txt"
+            path.write_text(
+                "# Raw,TimeNanos,Svid\n"
+                "Raw,42,7\n"
+                "# Other,Ignored\nOther,ignored\n"
+                "# Raw,Svid,TimeNanos\n"
+                "Raw,8,43\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(list(convert.rows(path)), [
+                {"MessageType": "Raw", "TimeNanos": "42", "Svid": "7"},
+                {"MessageType": "Raw", "TimeNanos": "43", "Svid": "8"},
+            ])
+
     def test_logger_order_and_units(self):
         events = list(convert.events(FIXTURE, False, Counter()))
         self.assertEqual(len(events), 10)

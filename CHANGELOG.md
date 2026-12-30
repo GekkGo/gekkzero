@@ -6,6 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 ### Added
+- Python bindings in [`python/`](python/README.md), with their own version and [changelog](python/CHANGELOG.md): replay of recordings, live measurements, the simulated drives, and export to NumPy and pandas. They are not on PyPI yet. The Rust crates are unchanged.
 - Property tests feed seeded random and damaged input to the tile reader, the road matcher, the trace readers and the C ABI ([#11](https://github.com/GekkGo/gekkzero/issues/11)).
 
 ## [0.3.0] - 2026-12-28

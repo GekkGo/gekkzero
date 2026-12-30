@@ -1,0 +1,77 @@
+[build-system]
+requires = ["maturin>=1.17.3,<2"]
+build-backend = "maturin"
+
+[project]
+name = "gekkzero"
+# The version comes from Cargo.toml.
+dynamic = ["version"]
+description = "Replay and inspect GNSS and inertial positioning with integrity checks. Python bindings of the GekkZero engine."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0 OR MIT"
+license-files = ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "THIRD-PARTY-LICENSES.txt"]
+authors = [{ name = "GekkGo Contributors" }]
+keywords = ["gnss", "gps", "inertial navigation", "dead reckoning", "sensor fusion", "kalman filter", "spoofing", "robotics"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Scientific/Engineering :: GIS",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+numpy = ["numpy>=1.26"]
+pandas = ["numpy>=1.26", "pandas>=2.1"]
+plot = ["numpy>=1.26", "matplotlib>=3.8"]
+
+[project.urls]
+Homepage = "https://zero.gekkgo.com"
+Documentation = "https://github.com/GekkGo/gekkzero/blob/main/python/README.md"
+Source = "https://github.com/GekkGo/gekkzero"
+Issues = "https://github.com/GekkGo/gekkzero/issues"
+Changelog = "https://github.com/GekkGo/gekkzero/blob/main/python/CHANGELOG.md"
+
+[tool.maturin]
+python-source = "src"
+module-name = "gekkzero._native"
+locked = true
+exclude = ["**/__pycache__/**", "**/.ipynb_checkpoints/**"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+xfail_strict = true
+filterwarnings = ["error"]
+
+[tool.mypy]
+strict = true
+packages = ["gekkzero"]
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["pandas.*", "matplotlib.*"]
+ignore_missing_imports = true
+follow_untyped_imports = true
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "RUF", "UP", "W"]

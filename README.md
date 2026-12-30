@@ -119,6 +119,24 @@ engine.push_event(sensor_event); // false if implausible/NaN (C ABI returns -4)
 let sol = engine.step(now_mono_ns); // check sol.integrity, sol.hpl_m, sol.nav_mode
 ```
 
+### From Python
+
+[`python/`](python/README.md) holds Python bindings of the same engine, for analysis, teaching and experiments. They are not on PyPI yet. From a checkout, with Python 3.11 and Rust installed:
+
+```bash
+python3 -m venv .venv && .venv/bin/python -m pip install ./python
+.venv/bin/python python/examples/simulated_outage.py
+```
+
+```python
+import gekkzero
+
+drive = gekkzero.simulate("tunnel", seed=42)      # synthetic, with a known true position
+result = gekkzero.replay("drive.mcap")            # your own recording
+for change in gekkzero.integrity_changes(result.solutions):
+    print(change.seconds, change.solution.integrity, change.solution.hpl_m)
+```
+
 ## Architecture
 
 The diagrams follow UML 2.5 concepts and are written in Mermaid, so GitHub renders them and they are reviewed like code. Mermaid has no native component, deployment or activity notation, so those views use flowcharts.

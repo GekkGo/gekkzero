@@ -1,0 +1,187 @@
+# GekkZero for Python
+
+GekkZero turns satellite fixes and motion sensors into positions, and checks how far the satellites can be trusted. In a tunnel it continues on the motion sensors. When a fix looks false it refuses it. Every position comes with a radius for how far off it may be.
+
+This package runs the [GekkZero](https://github.com/GekkGo/gekkzero) engine, which is written in Rust, inside Python. Nothing is computed a second time in Python, and the tests check that both give the same numbers. It has no required dependencies.
+
+Use it to
+
+- replay a recorded drive and see where the engine stopped trusting GNSS,
+- try out tunnels, jammers and spoofing on simulated drives with a known true position,
+- feed your own sensors to the engine, one measurement at a time.
+
+> **Status: alpha.** The interface may still change between minor versions. GekkZero is not certified for navigation or for safety, and it cannot detect every false signal. See [Limits](#limits).
+
+## Install
+
+The package is not on PyPI yet. Until then it is built from the repository, which needs Python 3.11 or later, [Rust](https://rustup.rs) 1.85 or later and a C compiler:
+
+```sh
+git clone https://github.com/GekkGo/gekkzero
+python -m pip install ./gekkzero/python
+```
+
+## First steps
+
+This drives through a simulated tunnel. It needs no data and no other package.
+
+```python
+import gekkzero
+
+drive = gekkzero.simulate("tunnel", seed=42)
+print(drive)
+
+for solution in drive.solutions[::10]:
+    seconds = drive.seconds(solution.mono_ns)
+    print(f"{seconds:4.0f} s  {solution.integrity:<21} {solution.nav_mode:<22} {solution.hpl_m:6.1f} m")
+```
+
+GNSS is missing between `drive.fault_start_s` and `drive.fault_end_s`. The radius grows in that time, and the integrity state goes from `NOMINAL` through `JAMMED_DENIED` and `RECOVERY_ACQUISITION` back to `NOMINAL`.
+
+Simulated drives have a ground truth, so the error is known:
+
+```python
+print(max(drive.horizontal_errors_m))
+print(drive.score.ate_2d_rmse_m)
+```
+
+`gekkzero.SCENARIOS` lists the drives. They are the ones of the Rust benchmark. Everything about them is synthetic, and the scores say nothing about accuracy on a road.
+
+## Replay a recording
+
+```python
+result = gekkzero.replay("drive.mcap")
+
+print(result.refused, result.dropped, len(result.solutions))
+
+for change in gekkzero.integrity_changes(result.solutions):
+    print(f"{change.seconds:.1f} s", change.solution.integrity, change.solution.fault_reasons)
+```
+
+| File | Content |
+| --- | --- |
+| `.mcap` | GekkZero events on the topic `/gekkzero/raw_events`, as the Rust tools write them |
+| `.jsonl`, `.ndjson` | one GekkZero event per line, as JSON |
+| `.jsonl.gz` | the same, compressed |
+
+Other MCAP files, for example from ROS, have to be converted. Build the events yourself, pass them to `replay` as a list, or save them with `write_mcap`.
+
+Keep events in the order in which they **arrived**, not sorted by time. The engine sorts late samples itself.
+
+`replay` always starts with a new engine. It picks the tier `RAW_GNSS` if the recording has raw GNSS events and `PVT_ONLY` otherwise, like the command line tool. A file that cannot be read raises `TraceError`. An event with impossible values does not: the engine leaves it out and counts it in `refused`.
+
+`gekkzero.recordings` reads the exports of the GekkGo test app. It is provisional.
+
+## Live measurements
+
+```python
+from gekkzero import Engine
+
+engine = Engine()
+t = 1_000_000_000
+
+engine.push_imu(t, accel_mps2=(0.0, 0.0, 9.81), gyro_rad_s=(0.0, 0.0, 0.0))
+engine.push_gnss(
+    t,
+    lat_deg=25.2048,
+    lon_deg=55.2708,
+    alt_ellipsoid_m=-17.0,
+    h_acc_m=5.0,
+    vel_enu_mps=(0.0, 0.0, 0.0),
+    speed_acc_mps=0.3,
+)
+solution = engine.step(t + 100_000_000)
+if solution.has_position:
+    print(solution.lat_deg, solution.lon_deg, solution.hpl_m)
+```
+
+- Push every IMU sample, ideally at 100 Hz, and call `step` after each. At most 256 events wait for the next `step`.
+- `step(now)` holds back the last 60 ms so that late samples can be put in order. `flush(now)` processes them all, for the end of a drive.
+- There is no position before the first usable fix. `has_position` is False then, and latitude and longitude are NaN.
+- Pass `None` for an accuracy that the receiver does not report. Do not make one up. Leave out measurements that you do not have.
+- `push` methods return False if the engine refuses a sample because of impossible values. A wrong type or length raises an exception.
+- `reset()` starts again as a new engine.
+- There are also `push_baro`, `push_mag` and `push_speed`, and `push` for event objects such as `ImuSample`.
+
+An engine belongs to one thread at a time. Use one engine per thread. `replay`, `simulate` and the file readers let other Python threads run while they work.
+
+## Units and frames
+
+| | |
+| --- | --- |
+| `mono_ns` | nanoseconds of one monotonic clock that keeps running while the device sleeps, at the time of measurement |
+| `utc_ns` | nanoseconds since 1970, or None. Never used for ordering |
+| Latitude, longitude | degrees, WGS 84 |
+| `alt_ellipsoid_m` | metres above the WGS 84 ellipsoid, not above the sea |
+| `alt_msl_m` | metres above mean sea level, from a coarse model of the geoid |
+| `vel_enu_mps`, `cov_enu_m2` | east, north, up |
+| `yaw_enu_rad` | radians, counterclockwise from east |
+| `bearing_true_deg` | degrees, clockwise from true north |
+| `accel_mps2` | m/s², in the axes of the device, **with** gravity: a phone lying flat shows about +9.81 on z |
+| `gyro_rad_s` | rad/s, in the axes of the device |
+| `pressure_pa` | pascals, not hPa |
+| `field_ut` | microtesla |
+
+## Reading a solution
+
+`integrity` says how far GNSS is trusted:
+
+| State | Meaning |
+| --- | --- |
+| `UNINIT` | nothing judged yet |
+| `NOMINAL` | no check objects |
+| `DEGRADED_MULTIPATH` | reflections are likely, GNSS counts less |
+| `JAMMED_DENIED` | no usable GNSS: a tunnel, a garage or a jammer |
+| `SUSPECT_SPOOF` | a check speaks for a false signal, GNSS is not used |
+| `CONFIRMED_SPOOF` | several checks do, or a decisive one for longer |
+| `RECOVERY_ACQUISITION` | the signal is back and has to prove itself |
+
+These are findings of the engine, not facts. `NOMINAL` does not prove that a signal is genuine, and there are false alarms. `fault_reasons` names the checks that object, and `nav_mode` says how the position was produced.
+
+Three figures are easily confused:
+
+- `cov_enu_m2` is the **uncertainty** that the filter computes for itself.
+- `hpl_m`, the horizontal protection level, is a wider radius, meant to contain the true position. It is an estimate based on assumptions about the sensors. It is not a guarantee. `hpl_is_overbound` is False when even the engine does not claim that it holds.
+- The **error** is the distance from the true position. Only a reference can tell it, such as the ground truth of a simulation or a survey receiver. The GNSS of a phone is not one.
+
+## Data analysis
+
+```python
+records = result.to_records()  # a list of dicts, no other package needed
+```
+
+With NumPy, `result.to_numpy()` gives one array per field. With pandas, `result.to_dataframe()` gives a table. Both are optional: install the extras `numpy`, `pandas` or `plot`, for example with `python -m pip install "./gekkzero/python[pandas]"`.
+
+For results that others can compute again, note `gekkzero.__version__`, `gekkzero.ENGINE_VERSION`, `gekkzero.ENGINE_COMMIT`, the tier and the seed. The version of the package and that of the engine are independent.
+
+The [examples](https://github.com/GekkGo/gekkzero/tree/main/python/examples) show a simulated outage, a replay, live measurements, an export and a plot, and there is a notebook.
+
+## Platforms
+
+CPython 3.11 and later on Linux (x86-64, ARM64), macOS (Apple Silicon, Intel) and Windows (x86-64). The free-threaded builds of Python are not supported yet.
+
+## Limits
+
+- GekkZero is spoof resistant, not spoof proof. A slow enough deception can look like ordinary sensor error. After a long outage a false signal can be accepted. See the [open issues](https://github.com/GekkGo/gekkzero/issues) and [Status and limits](https://github.com/GekkGo/gekkzero#status-and-limits).
+- The simulated drives do not replace tests with real sensors.
+- Satellite observations cannot be passed in one by one, only as a `RawGnssSummary`. Choose the tier `RAW_GNSS` only if you have those: it makes the radius smaller.
+- Map matching and most settings of the filter are not available from Python.
+
+## Troubleshooting
+
+| Problem | Cause |
+| --- | --- |
+| `has_position` stays False | no fix was accepted. Check `engine.refused`, and that all sensors use the same clock |
+| `refused` grows | units: pressure in hPa, angular rates in degrees, or NaN |
+| `dropped` grows | more than 256 events between two calls of `step`, or a time stamp more than 1 s ahead |
+| `TraceError: contains no GekkZero sensor events` | an MCAP file with other topics |
+| A radius that seems too small | the tier claims more than the receiver delivers |
+| `pip` starts to compile | there is no wheel for this platform. Install Rust and a C compiler |
+
+## Links
+
+[Repository](https://github.com/GekkGo/gekkzero) · [Website](https://zero.gekkgo.com) · [Design](https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md) · [Rust documentation](https://docs.rs/gekkzero/) · [Changelog](https://github.com/GekkGo/gekkzero/blob/main/python/CHANGELOG.md) · [Report a problem](https://github.com/GekkGo/gekkzero/issues) · [Report a vulnerability](https://github.com/GekkGo/gekkzero/security/policy)
+
+To cite GekkZero, use [CITATION.cff](https://github.com/GekkGo/gekkzero/blob/main/CITATION.cff) or the DOI [10.5281/zenodo.25706159](https://doi.org/10.5281/zenodo.25706159).
+
+Licensed under [Apache-2.0](https://github.com/GekkGo/gekkzero/blob/main/LICENSE-APACHE) or [MIT](https://github.com/GekkGo/gekkzero/blob/main/LICENSE-MIT), at your option. The wheels contain code of other projects, listed with their licenses in [THIRD-PARTY-LICENSES.txt](https://github.com/GekkGo/gekkzero/blob/main/python/THIRD-PARTY-LICENSES.txt).

@@ -1,0 +1,108 @@
+# Publishes python/ with PyPI Trusted Publishing, so that no token is stored anywhere.
+# A maintainer starts it by hand (docs/RELEASING.md). No tag, push or pull request can start it.
+name: Publish Python package
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full ID of the reviewed commit on main
+        required: true
+      version:
+        description: Version to publish, as in python/Cargo.toml
+        required: true
+      publish:
+        description: Upload to TestPyPI and, after a second approval, the same files to PyPI (otherwise only check)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-python
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'GekkGo/gekkzero' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require the reviewed commit
+        env:
+          REVIEWED: ${{ inputs.commit }}
+        run: test "$REVIEWED" = "$GITHUB_SHA"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Require the version, and a changelog and README that fit
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python3 scripts/check_python_release.py --version "$VERSION"
+      # The package names an engine version, so it has to contain what was released under that version.
+      - name: Compare the engine with its release
+        if: inputs.publish
+        run: |
+          set -euo pipefail
+          tag="v$(python3 scripts/check_python_release.py --engine-version)"
+          git fetch --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
+          git diff --exit-code --stat "refs/tags/$tag" HEAD -- \
+            crates/gekkzero-{core,graph,anti-spoof,fusion,replay}/{src,Cargo.toml}
+
+  build:
+    needs: check
+    uses: ./.github/workflows/python-build.yml
+
+  # The jobs below run no code of the repository. They only upload what the jobs above built and tested.
+  testpypi:
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The environment needs the approval of a maintainer, and TestPyPI accepts only this one.
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/gekkzero/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: python-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          # Fails if TestPyPI has other files of this version. Those would be the ones that people try.
+          repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    needs: testpypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Approve this one only after trying the package from TestPyPI.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/gekkzero/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: python-*
+          path: dist
+          merge-multiple: true
+      - name: Require exactly the files that are on TestPyPI
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 5 "https://test.pypi.org/pypi/gekkzero/$VERSION/json" |
+            jq -r '.urls[] | "\(.digests.sha256)  \(.filename)"' | LC_ALL=C sort > tested.txt
+          (cd dist && sha256sum -- *) | LC_ALL=C sort > built.txt
+          cat built.txt
+          test -s built.txt
+          diff tested.txt built.txt
+      # Also uploads signed attestations of where the files were built.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

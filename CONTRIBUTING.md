@@ -57,6 +57,7 @@ Contributions are expected to follow these. CI fails on the ones marked as check
 | --- | --- | --- |
 | Rust (nearly all of the code) | The [Rust Style Guide](https://doc.rust-lang.org/style-guide/) with default `rustfmt` settings, and the default [Clippy](https://doc.rust-lang.org/clippy/) lints as errors. An `#[allow]` stays next to the item it excuses | `cargo fmt --check`, `cargo clippy -D warnings` |
 | C and the C header | C11 that also compiles as C++11, without warnings under `-Wall -Wextra -Wpedantic`. Public names start with `gekkzero_`, `Gekkzero` or `GEKKZERO_`, as in the existing header | The header and sample are compiled with `-Werror` |
+| Python bindings (`python/`) | `ruff` with the settings in `python/pyproject.toml`, and types for everything public | `ruff`, `mypy --strict`, `pyright`, `stubtest` |
 | Python (tools in `bench/` and `scripts/`) | [PEP 8](https://peps.python.org/pep-0008/), following the style of the file you edit. Prefer the standard library | Their tests |
 | JavaScript (`demo/`) | The style of the existing files: two-space indents, semicolons, no framework, no build step, nothing loaded from another host | Not checked automatically |
 | Shell | `bash` with `set -euo pipefail` and quoted expansions | Not checked automatically |
@@ -101,7 +102,28 @@ GEKKZERO_SEEDS=0..20000 cargo test --locked --release -p gekkzero-graphc -p gekk
 
 If you touch `crates/gekkzero-ffi/`, also run the commands of the CI step "C header and static library": they compile, link and run the C sample against `gekkzero.h`, as C11 and as C++11. If you touch `crates/gekkzero-wasm/` or the engine, `./demo/build.sh` rebuilds the browser demo.
 
-Every crate carries copies of the license files, because a published crate contains only its own folder. After changing one of them, run `python3 scripts/check_release.py --fix-licenses`. A new crate also needs a README of its own.
+Every crate carries copies of the license files, because a published crate contains only its own folder. After changing one of them, run `python3 scripts/check_release.py --fix-licenses`, and copy it to `python/` too. A new crate also needs a README of its own.
+
+## Python bindings
+
+`python/` is a Cargo workspace of its own, so the commands above neither build it nor need Python headers. To work on it you need Python 3.11 or later:
+
+```bash
+cd python
+python3 -m venv .venv && source .venv/bin/activate
+python -m pip install --require-hashes -r requirements/lint.txt
+python -m pip install --editable . --no-deps   # again after every change of the Rust code
+python -m pytest                               # compares with the Rust engine, bit for bit
+ruff check && ruff format --check && mypy
+python -m mypy.stubtest gekkzero --mypy-config-file pyproject.toml --allowlist tests/stubtest-allowlist.txt
+cargo fmt --check && cargo clippy --locked --release --all-targets -- -D warnings
+python ../scripts/check_python_release.py
+```
+
+- Positions and trust states are computed in Rust only. Python code converts, reads files and explains.
+- A new field or method needs its type in `_native.pyi` and, if it is a result, a column in `tests/test_equivalence.py`.
+- After a change of an engine crate's dependencies run `cargo update --workspace` in `python/`. If its version changed, set it in `python/Cargo.toml` first. `python3 scripts/python_third_party.py` then updates the licenses that the wheels have to carry.
+- No `unsafe`, and no required Python dependency.
 
 ## Debugging a release build
 

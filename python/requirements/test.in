@@ -1,0 +1,6 @@
+# Run the tests, with the optional packages. CI installs test.txt, which adds the hashes:
+# uv pip compile --universal --python-version 3.11 --generate-hashes test.in -o test.txt
+matplotlib
+numpy
+pandas
+pytest
