@@ -33,8 +33,8 @@
         "https://www.apache.org/licenses/LICENSE-2.0",
         "https://opensource.org/license/mit"
       ],
-      "softwareVersion": "0.3.0",
-      "identifier": "https://doi.org/10.5281/zenodo.25706160",
+      "softwareVersion": "0.3.1",
+      "identifier": "https://doi.org/10.5281/zenodo.25831766",
       "image": "https://zero.gekkgo.com/social-preview.png",
       "author": {
         "@type": "Person",
@@ -98,7 +98,7 @@
 <section class="hero" id="top">
   <div class="wrap hero-head">
     <div>
-      <p class="chip">Open-source positioning engine · v0.3.0 · Rust</p>
+      <p class="chip">Open-source positioning engine · v0.3.1 · Rust</p>
       <h1>
         <span class="line">Don’t take GPS</span>
         <span class="line">at its word.</span>
@@ -210,7 +210,7 @@
     </div>
 
     <dl class="facts">
-      <div><dt>Engine download</dt><dd>54.4 <small>KiB gzipped</small></dd></div>
+      <div><dt>Engine download</dt><dd>54.9 <small>KiB gzipped</small></dd></div>
       <div><dt>One tick on your device</dt><dd><span id="tick">–</span> <small>µs</small></dd></div>
       <div><dt>Automated tests</dt><dd>230+</dd></div>
       <div><dt>Licence</dt><dd>Apache-2.0 <small>or MIT</small></dd></div>
@@ -427,15 +427,15 @@
           <tr><th scope="col">Drive</th><th scope="col" class="bar-col">Horizontal error: typical (solid) and worst (line)</th><th scope="col" class="n">RMS</th><th scope="col" class="n">Worst</th><th scope="col" class="n">Spoof found in</th><th scope="col" class="n">False spoof verdicts</th></tr>
         </thead>
         <tbody>
-          <tr data-rms="0.93" data-max="2.41"><th scope="row">Clean highway</th><td></td><td class="n">0.93 m</td><td class="n">2.41 m</td><td class="n">–</td><td class="n">0</td></tr>
-          <tr data-rms="1.36" data-max="2.71"><th scope="row">Marina towers</th><td></td><td class="n">1.36 m</td><td class="n">2.71 m</td><td class="n">–</td><td class="n">0</td></tr>
-          <tr data-rms="8.39" data-max="15.17"><th scope="row">60 s tunnel</th><td></td><td class="n">8.39 m</td><td class="n">15.17 m</td><td class="n">–</td><td class="n">0</td></tr>
-          <tr data-rms="6.21" data-max="16.65"><th scope="row">5 km teleport</th><td></td><td class="n">6.21 m</td><td class="n">16.65 m</td><td class="n">1.0 s</td><td class="n">0</td></tr>
-          <tr data-rms="5.38" data-max="15.27"><th scope="row">Slow carry-off</th><td></td><td class="n">5.38 m</td><td class="n">15.27 m</td><td class="n">1.0 s</td><td class="n">0</td></tr>
-          <tr data-rms="4.59" data-max="12.46"><th scope="row">Broadband jammer</th><td></td><td class="n">4.59 m</td><td class="n">12.46 m</td><td class="n">–</td><td class="n">0</td></tr>
-          <tr data-rms="0.80" data-max="3.27"><th scope="row">Stop-and-go</th><td></td><td class="n">0.80 m</td><td class="n">3.27 m</td><td class="n">–</td><td class="n">0</td></tr>
-          <tr data-rms="0.80" data-max="3.26"><th scope="row">Tilted phone</th><td></td><td class="n">0.80 m</td><td class="n">3.26 m</td><td class="n">–</td><td class="n">0</td></tr>
-          <tr data-rms="0.86" data-max="3.27"><th scope="row">App suspended 10 s</th><td></td><td class="n">0.86 m</td><td class="n">3.27 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="0.85" data-max="2.40"><th scope="row">Clean highway</th><td></td><td class="n">0.85 m</td><td class="n">2.40 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="1.37" data-max="2.68"><th scope="row">Marina towers</th><td></td><td class="n">1.37 m</td><td class="n">2.68 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="4.50" data-max="10.26"><th scope="row">60 s tunnel</th><td></td><td class="n">4.50 m</td><td class="n">10.26 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="4.06" data-max="9.67"><th scope="row">5 km teleport</th><td></td><td class="n">4.06 m</td><td class="n">9.67 m</td><td class="n">1.0 s</td><td class="n">0</td></tr>
+          <tr data-rms="3.02" data-max="6.35"><th scope="row">Slow carry-off</th><td></td><td class="n">3.02 m</td><td class="n">6.35 m</td><td class="n">1.0 s</td><td class="n">0</td></tr>
+          <tr data-rms="3.78" data-max="9.62"><th scope="row">Broadband jammer</th><td></td><td class="n">3.78 m</td><td class="n">9.62 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="0.72" data-max="3.23"><th scope="row">Stop-and-go</th><td></td><td class="n">0.72 m</td><td class="n">3.23 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="0.71" data-max="3.23"><th scope="row">Tilted phone</th><td></td><td class="n">0.71 m</td><td class="n">3.23 m</td><td class="n">–</td><td class="n">0</td></tr>
+          <tr data-rms="0.86" data-max="3.23"><th scope="row">App suspended 10 s</th><td></td><td class="n">0.86 m</td><td class="n">3.23 m</td><td class="n">–</td><td class="n">0</td></tr>
         </tbody>
       </table>
     </div>
@@ -448,7 +448,7 @@
   <div class="wrap build">
     <div class="head">
       <h2>One core. Put it where you need it.</h2>
-      <p class="lead">The kernel is <code>no_std</code> Rust with no heap. Call it from Rust, from C or C++ through a fixed ABI, or from a browser as WebAssembly. Swift, Kotlin, Python and ROS 2 packages are not built yet.</p>
+      <p class="lead">The kernel is <code>no_std</code> Rust with no heap. Call it from Rust, from C or C++ through a fixed ABI, or from a browser as WebAssembly. Python bindings are in the source tree and are not on PyPI yet. Swift, Kotlin and ROS 2 packages are not built yet.</p>
       <ul class="crates">
         <li><code>gekkzero</code><span>Rust API</span></li>
         <li><code>gekkzero-anti-spoof</code><span>the checks</span></li>
@@ -522,7 +522,7 @@ gekkzero replay drive.mcap</code></pre>
   <div class="wrap">
     <div class="head">
       <h2>Where it stands.</h2>
-      <p class="lead">What v0.3.0 supports and where it still needs testing.</p>
+      <p class="lead">What v0.3.1 supports and where it still needs testing.</p>
     </div>
     <div class="cols">
       <article class="plaque">
@@ -540,7 +540,7 @@ gekkzero replay drive.mcap</code></pre>
         <ul class="checks">
           <li>Tests on more phones and routes</li>
           <li>A tile compiler for whole cities from OpenStreetMap and Overture</li>
-          <li>Swift and Kotlin packages, Python wheels</li>
+          <li>Swift and Kotlin packages, a release on PyPI</li>
           <li>ROS 2 and MAVLink adapters</li>
         </ul>
       </article>
@@ -550,6 +550,8 @@ gekkzero replay drive.mcap</code></pre>
           <li>The <a href="https://github.com/GekkGo/gekkzero#on-recorded-drives">recorded drives</a> cover a limited set of devices and routes</li>
           <li>No software can make a single-antenna phone spoof-proof</li>
           <li>A slow enough false signal can go unnoticed</li>
+          <li>After a signal outage, a wrong position can be reported as trusted</li>
+          <li>A spoofing alarm can last for minutes while GPS keeps giving fixes, and alone does not prove interference</li>
           <li>False alarms can still happen, for example on a ferry the app did not report</li>
           <li>It is not certified for any safety-critical use</li>
         </ul>
@@ -598,7 +600,7 @@ gekkzero replay drive.mcap</code></pre>
       <div class="mascot"><img src="brand/gekk-peek.svg" alt="Gekk, the GekkGo gecko" width="260" height="274" loading="lazy"><span aria-hidden="true">Zero</span></div>
     </div>
     <div class="foot-cols">
-      <div><p class="mini">Project</p><a href="https://github.com/GekkGo/gekkzero">Source code</a><a href="https://crates.io/crates/gekkzero">crates.io</a><a href="https://github.com/GekkGo/gekkzero/blob/main/CHANGELOG.md">Changelog</a><a href="https://doi.org/10.5281/zenodo.25706160">Cite v0.3.0</a><a href="https://github.com/GekkGo/gekkzero/issues">Issues</a></div>
+      <div><p class="mini">Project</p><a href="https://github.com/GekkGo/gekkzero">Source code</a><a href="https://crates.io/crates/gekkzero">crates.io</a><a href="https://github.com/GekkGo/gekkzero/blob/main/CHANGELOG.md">Changelog</a><a href="https://doi.org/10.5281/zenodo.25831766">Cite v0.3.1</a><a href="https://github.com/GekkGo/gekkzero/issues">Issues</a></div>
       <div><p class="mini">Docs</p><a href="https://github.com/GekkGo/gekkzero/blob/main/README.md">README</a><a href="https://docs.rs/gekkzero/">Rust API</a><a href="https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md">RFC-0001</a><a href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-ffi/include/gekkzero.h">C header</a></div>
       <div><p class="mini">Community</p><a href="https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/GekkGo/gekkzero/blob/main/GOVERNANCE.md">Governance</a><a href="https://github.com/GekkGo/gekkzero/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></div>
       <div><p class="mini">GekkGo</p><a href="https://gekkgo.com">gekkgo.com</a><a href="https://maps.gekkgo.com">GekkGo Maps</a><a href="https://github.com/GekkGo">GitHub</a></div>
