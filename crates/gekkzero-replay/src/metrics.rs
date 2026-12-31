@@ -181,10 +181,41 @@ pub fn evaluate_scenario(
     (score, solutions)
 }
 
+/// The sample at index `floor((n - 1) * p)` of `sorted`, which must be in ascending order, or 0 if
+/// it is empty.
+///
+/// Nothing is interpolated or rounded up, so p99 of a short run (2 to 101 samples) is the sample
+/// just below the maximum.
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
     let idx = ((sorted.len() - 1) as f64 * p) as usize;
     sorted[idx]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::percentile;
+
+    #[test]
+    fn percentile_of_no_samples_is_zero() {
+        assert_eq!(percentile(&[], 0.50), 0.0);
+        assert_eq!(percentile(&[], 0.99), 0.0);
+    }
+
+    #[test]
+    fn percentile_of_one_sample_is_that_sample() {
+        for p in [0.0, 0.50, 0.99, 1.0] {
+            assert_eq!(percentile(&[7.0], p), 7.0, "p={p}");
+        }
+    }
+
+    #[test]
+    fn percentile_takes_the_sample_at_the_floor_index() {
+        let sorted = [10.0, 20.0, 30.0, 40.0];
+        assert_eq!(percentile(&sorted, 0.50), 20.0); // floor(3 * 0.50) = 1
+        assert_eq!(percentile(&sorted, 0.99), 30.0); // floor(3 * 0.99) = 2, below the maximum
+        assert_eq!(percentile(&sorted, 1.0), 40.0);
+    }
 }
