@@ -11,6 +11,7 @@ GekkZero is led by one maintainer. This document says how decisions are made tod
 | Contributor | Anyone who opens an issue, a discussion, a trace, a review or a pull request | Follow the [contributor guide](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md) |
 | Lead maintainer | [@faseehfawaz](https://github.com/faseehfawaz), the original developer | Final say on technical and project decisions; review and merge pull requests; keep the [engineering rules](CONTRIBUTING.md#core-engineering-rules); triage issues; maintain the roadmap |
 | Release manager | The lead maintainer | Follow [docs/RELEASING.md](docs/RELEASING.md); publish crates and GitHub releases; keep the changelog and citation data |
+| Continuity backup | [@whtisusername](https://github.com/whtisusername) | If the lead maintainer cannot act: create and close issues, accept pull requests and release new versions, as described under [Continuity](#continuity) |
 | Security contact | The lead maintainer | Receive and handle reports as described in [SECURITY.md](SECURITY.md) |
 | Code of conduct contact | The project maintainers, at dev@gekkgo.com | Handle reports under the [code of conduct](CODE_OF_CONDUCT.md) |
 | Organization administrator | [@faseehfawaz](https://github.com/faseehfawaz) and [@whtisusername](https://github.com/whtisusername) | Administer the GekkGo organization and repository settings. An administrator may review and approve pull requests. This role alone does not make someone a maintainer of the engine or a release manager |
@@ -51,5 +52,13 @@ There is no fixed number of contributions. The lead maintainer may invite a cont
 A maintainer who steps down, or who has been inactive for six months and does not answer a message, is moved off the table by pull request, and their access is removed.
 
 ## Continuity
+
+The project can go on without the lead maintainer. The continuity backup is an owner of the GekkGo organization and can do the following without any password, token or key of another person. If the lead maintainer cannot be reached for seven days, or says they cannot act, the backup may:
+
+1. Handle issues and pull requests with the access they already have.
+2. Add themselves to the `gekkzero-lead` team, to merge under the [maintainer exception](#review-and-merging), and to the reviewers of the release environments, to approve a release.
+3. Release as described in [docs/RELEASING.md](docs/RELEASING.md). Crates are published with Trusted Publishing, and the backup signs the tag with their own [signing key](docs/RELEASING.md#signing-keys).
+
+Each of these steps is recorded on a pull request or an issue.
 
 A change of lead maintainer is announced in a pull request that updates this file, `.github/CODEOWNERS` and the security contact. The outgoing maintainer, or whoever holds recovery access, hands over the accounts listed under [accounts and access](docs/RELEASING.md#accounts-and-access) in the release guide. The license lets anyone fork the project at any time.
