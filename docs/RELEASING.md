@@ -161,7 +161,7 @@ which workflow is running, and nobody needs a token. Set it up once:
 
 For a release, run **Publish crates** on `main` with the full commit ID, first without `publish`. Then run it with
 `publish` and approve the environment. It skips versions that are already up, so it can be run again. It attests the
-packages that it uploaded.
+packages that it built, also when an upload stops half way.
 
 After it has worked once, turn on "Require trusted publishing for all new versions" for each crate. It then refuses
 tokens. A crate that is new in a later version needs a token for its first upload again. Do not count on the workflow
@@ -183,6 +183,7 @@ for yanking: that stays with the owners.
   ```
 
 - `.cargo_vcs_info.json` in the downloaded packages names the commit.
+- The attestation of each downloaded package [verifies](../SECURITY.md#crates). Do this before the release notes say so.
 
 ## 4. Create the GitHub release
 
