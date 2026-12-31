@@ -18,6 +18,7 @@ rust() {
   cargo llvm-cov nextest --no-report --locked -p gekkzero --all-features
   cargo llvm-cov nextest --no-report --locked -p gekkzero-wasm
   cargo llvm-cov report --json --output-path "$out/rust.json"
+  cargo llvm-cov report --lcov --output-path "$out/rust.lcov"
   cargo llvm-cov report --summary-only | tee "$out/rust-lines.txt"
   cargo run --quiet --locked --manifest-path tools/coverage/statement-counter/Cargo.toml \
     --target-dir "$out/statement-counter" -- $(git ls-files 'crates/*/src/*.rs') > "$out/statements.tsv"
@@ -33,6 +34,7 @@ python() {
       -m unittest discover -s "$tests"
   done
   python3 -m coverage combine
+  python3 -m coverage xml -o "$out/python.xml"
   python3 -m coverage report --show-missing --fail-under=90 | tee "$out/python.txt"
 }
 

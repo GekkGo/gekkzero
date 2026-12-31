@@ -9,6 +9,7 @@
 [![Contribute](https://img.shields.io/badge/Contribute-57606a?style=for-the-badge)](#make-your-first-contribution)
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18914/badge)](https://www.bestpractices.dev/projects/18914)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/GekkGo/gekkzero/badge)](https://scorecard.dev/viewer/?uri=github.com/GekkGo/gekkzero)
 
 <a href="https://zero.gekkgo.com">
   <picture>
@@ -30,6 +31,7 @@ It is written in `no_std` Rust with no heap allocation: inertial dead reckoning,
 [Quick start](#quick-start) · [Architecture](#architecture) · [Mathematics](#mathematics) · [Integrity](#gnss-integrity) · [Benchmarks](#benchmarks) · [Design RFC](docs/RFC-0001.md) · [Contributing](#contributing)
 
 [![CI](https://github.com/GekkGo/gekkzero/actions/workflows/ci.yml/badge.svg)](https://github.com/GekkGo/gekkzero/actions)
+[![Coverage](https://codecov.io/gh/GekkGo/gekkzero/branch/main/graph/badge.svg)](https://codecov.io/gh/GekkGo/gekkzero)
 [![Latest release](https://img.shields.io/github/v/release/GekkGo/gekkzero?color=111111)](https://github.com/GekkGo/gekkzero/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/gekkzero.svg)](https://crates.io/crates/gekkzero)
 [![docs.rs](https://docs.rs/gekkzero/badge.svg)](https://docs.rs/gekkzero/)
