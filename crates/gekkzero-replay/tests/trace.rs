@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gekkzero_core::types::{
     BaroSample, CapabilityTier, GnssFix, IntegrityState, PositionSolution, RawGnssSummary,
-    SensorEvent,
+    SensorEvent, SpeedSample,
 };
 use gekkzero_replay::{
     ScenarioKind, generate_scenario, read_events_jsonl, read_scenario_mcap, replay_events,
@@ -114,6 +114,38 @@ fn a_bad_line_is_reported_with_its_number() {
     let error = read_events_jsonl(&path).unwrap_err();
     assert!(error.starts_with("line 4: missing field"), "{error}");
     assert!(error.ends_with(" at column 11"), "{error}");
+}
+
+/// Bytes that are no text fail in the line reader, before the JSON parser sees them.
+#[test]
+fn a_line_that_is_not_utf8_is_reported_with_its_number() {
+    let path = temp_file("not_utf8.jsonl");
+    let good = r#"{"Speed":{"mono_ns":1,"speed_mps":1,"std_mps":1}}"#;
+    let mut bytes = format!("{good}\n\n").into_bytes();
+    bytes.extend_from_slice(b"{\"Speed\":\xff}\n");
+    std::fs::write(&path, bytes).unwrap();
+    let error = read_events_jsonl(&path).unwrap_err();
+    assert!(error.starts_with("line 3: "), "{error}");
+}
+
+#[test]
+fn a_last_line_without_a_newline_is_read() {
+    let path = temp_file("no_final_newline.jsonl");
+    let first = r#"{"Speed":{"mono_ns":1,"speed_mps":1,"std_mps":1}}"#;
+    let last = r#"{"Speed":{"mono_ns":2,"speed_mps":3,"std_mps":1}}"#;
+    std::fs::write(&path, format!("{first}\n\n{last}")).unwrap();
+    let speed = |mono_ns, speed_mps| {
+        SensorEvent::Speed(SpeedSample {
+            mono_ns,
+            speed_mps,
+            std_mps: 1.0,
+        })
+    };
+    assert_same(
+        &[speed(1, 1.0), speed(2, 3.0)],
+        &read_events_jsonl(&path).unwrap(),
+        "no final newline",
+    );
 }
 
 #[test]
