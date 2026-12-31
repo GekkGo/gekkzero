@@ -31,7 +31,7 @@ repository.
 ### If the lead maintainer cannot act
 
 The aim is that a release is possible within a week. With the trusted publishers set up, a second administrator of the
-GitHub organization who may approve the `crates-io` environment can publish new versions of the existing crates, without
+GitHub organization, the [continuity backup](../GOVERNANCE.md#continuity), who may approve the `crates-io` environment can publish new versions of the existing crates, without
 owning them on crates.io or holding any password of another person. They would:
 
 1. Merge through a pull request as usual. An organization administrator can change who may approve or bypass, and records
@@ -187,9 +187,8 @@ for yanking: that stays with the owners.
 
 ## 4. Create the GitHub release
 
-To get a DOI, switch the repository on in Zenodo's GitHub settings **before** this step: Zenodo only archives releases that
-are created afterwards. It reads `CITATION.cff`. Do not add a `.zenodo.json`, because Zenodo would then ignore
-`CITATION.cff`. Try it on [sandbox.zenodo.org](https://sandbox.zenodo.org) first if you have not used it before.
+Leave the repository switched **off** in Zenodo's GitHub settings. The records are made by hand, as versions of one
+concept DOI ([step 5](#5-archive-and-cite-it)). With the integration on, creating a release would make a second record.
 
 Use the attested source archive among these files, and keep GitHub's generated ones only as a convenience.
 
@@ -222,15 +221,20 @@ hardware security key, and used for nothing else. Once:
 A lost key is replaced by a new one. A stolen key is removed from GitHub, and its line gets
 `valid-before="YYYYMMDD"` with the date of the theft, so that older tags still verify. Say so in a security advisory.
 
-## 5. Cite it
+## 5. Archive and cite it
 
 Zenodo gives two DOIs. The **version DOI** always means this one version: use it in papers, together with the commit ID.
-The **concept DOI** always leads to the newest version: use it in `README.md`.
+The **concept DOI**, [10.5281/zenodo.25706159](https://doi.org/10.5281/zenodo.25706159), always leads to the newest
+version: use it in `README.md`.
 
-1. Check the record on Zenodo: names, version and both licenses. Correct it there if needed.
-2. Add the version DOI to `CITATION.cff` as `doi:` in a pull request. The archived copy cannot contain its own DOI. Remove
-   it when you prepare the next version.
-3. Add badges for crates.io, docs.rs and the DOI now that they lead somewhere, and update the website.
+1. Sign in on [Zenodo](https://zenodo.org), open the newest version of that record and choose **New version**. Do not
+   start a new upload: it would get another concept DOI.
+2. Replace the files with the attested source archive of this release. Set the version and the publication date, check
+   the names and both licenses, and publish. A published file cannot be replaced.
+3. In a pull request, set `doi:` in `CITATION.cff` to the new version DOI, and update the version and DOI in
+   `README.md` and on the website. The archived copy cannot contain its own DOI: remove `doi:` when you prepare the
+   next version.
+4. Deploy the website and check that it shows the new version.
 
 ## Python package
 
