@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use gekkzero_core::types::{BaroSample, ImuSample, SensorEvent, SpeedSample};
+use gekkzero_core::types::{BaroSample, ImuSample, MagSample, SensorEvent, SpeedSample};
 use gekkzero_replay::{ScenarioKind, generate_scenario, write_events_mcap};
 
 fn gekkzero(args: &[&str]) -> Command {
@@ -47,6 +47,7 @@ fn wrong_usage_exits_with_2_and_says_what_is_wrong() {
             "cannot be combined",
         ),
         (&["inspect-mcap"], "missing FILE"),
+        (&["inspect-mcap", "--timing"], "missing FILE"),
         (&["replay", "a", "b"], "unexpected argument 'b'"),
     ] {
         let (code, out, err) = run(args);
@@ -299,6 +300,82 @@ fn inspect_keeps_the_rate_of_close_samples_late_in_a_trace() {
     let row = out.lines().find(|line| line.starts_with("Speed")).unwrap();
     let row: Vec<&str> = row.split_whitespace().collect();
     assert_eq!(row[..3], ["Speed", "2", "1000000000.0"], "{out}");
+}
+
+#[test]
+fn inspect_timing_compares_consecutive_arrivals_of_the_same_kind() {
+    let imu = |mono_ns| {
+        SensorEvent::Imu(ImuSample {
+            mono_ns,
+            accel_mps2: [0.0, 0.0, 9.8],
+            gyro_rad_s: [0.0; 3],
+            die_temp_c: 38.0,
+        })
+    };
+    let mag = |mono_ns| {
+        SensorEvent::Mag(MagSample {
+            mono_ns,
+            field_ut: [1.0; 3],
+        })
+    };
+    let speed = |mono_ns| {
+        SensorEvent::Speed(SpeedSample {
+            mono_ns,
+            speed_mps: 1.0,
+            std_mps: 1.0,
+        })
+    };
+    let late = 10_000_000_000_000_000;
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("timing.mcap");
+    write_events_mcap(
+        &file,
+        &[
+            imu(100),
+            mag(500),
+            speed(late),
+            imu(100),
+            SensorEvent::Baro(BaroSample {
+                mono_ns: 0,
+                pressure_pa: 101_325.0,
+                ambient_temp_c: 35.0,
+                relative_humidity_pct: 60.0,
+            }),
+            imu(90),
+            mag(480),
+            imu(130),
+            speed(late + 1),
+            mag(480),
+            imu(110),
+            imu(115),
+        ],
+        "timing",
+    )
+    .unwrap();
+
+    let (code, plain, err) = run(&["inspect-mcap", "timing.mcap"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""));
+    assert_eq!(plain.lines().count(), 6);
+
+    let (code, out, err) = run(&["inspect-mcap", "timing.mcap", "--timing"]);
+    assert_eq!((code, err.as_str()), (Some(0), ""), "{err}");
+    let timing = out.strip_prefix(&plain).expect("unchanged rate table");
+    let rows: Vec<Vec<_>> = timing
+        .trim()
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    // The 90 ns arrival resets the previous IMU time, so the largest gap is 130 - 90.
+    // Speed advances by 1 ns even though both timestamps would round to the same f64.
+    assert_eq!(
+        rows,
+        [
+            ["Kind", "Equal", "Backwards", "Max_gap_ns"],
+            ["Imu", "1", "2", "40"],
+            ["Baro", "0", "0", "-"],
+            ["Mag", "1", "1", "-"],
+            ["Speed", "0", "0", "1"],
+        ]
+    );
 }
 
 #[test]

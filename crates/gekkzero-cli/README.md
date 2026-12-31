@@ -13,9 +13,15 @@ gekkzero bench --verify-determinism           # nine simulated drives, everythin
 gekkzero record-mcap --out tunnel.mcap        # write a simulated trace
 gekkzero record-mcap --events drive.jsonl     # or one of your own, one JSON object per line
 gekkzero inspect-mcap tunnel.mcap             # events and rate per sensor
+gekkzero inspect-mcap tunnel.mcap --timing    # timestamp gaps and out-of-order samples
 gekkzero replay tunnel.mcap                   # when and why the trust state changed
 gekkzero --help
 ```
+
+`--timing` adds a second table. Each sample is compared with the previous arrival of the same sensor kind.
+`Equal` counts repeated timestamps and `Backwards` counts decreases. `Max_gap_ns` is the largest positive
+step in nanoseconds, or `-` if there was none. For example, timestamps of 100, 100, 90 and 130 ns give
+one repeat, one backwards step and a 40 ns gap.
 
 How to log a drive as JSON lines is in
 [CONTRIBUTING.md](https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md#recording-a-trace). A trace holds exact positions and times, so check it before
