@@ -36,7 +36,7 @@ It is written in `no_std` Rust with no heap allocation: inertial dead reckoning,
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25706159.svg)](https://doi.org/10.5281/zenodo.25706159)
 [![License: Apache-2.0 OR MIT](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-111111.svg)](#license-and-data-hygiene)
 [![Rust 2024](https://img.shields.io/badge/rust-2024%20%7C%20no__std-111111.svg)](#workspace)
-[![WASM 54.4 KiB gzipped](https://img.shields.io/badge/wasm32-54.4%20KiB%20gzipped-267858.svg)](#quick-start)
+[![WASM 54.9 KiB gzipped](https://img.shields.io/badge/wasm32-54.9%20KiB%20gzipped-267858.svg)](#quick-start)
 
 </div>
 
@@ -601,7 +601,7 @@ Independent layers each look at a different physical observable. Layer 6 combine
 | [`gekkzero-graphc`](crates/gekkzero-graphc) | Offline `.ggtile` v2 compiler (one tile per archive), topology QA checker, Dubai stacked-deck/fork corridor generator, `inspect` command | `std` |
 | [`gekkzero-replay`](crates/gekkzero-replay) | **MCAP (`0.26.0`)** trace writer/reader (`gekkzero.v1.raw`), 9 synthetic Dubai scenarios & scorecard | `std` |
 | [`gekkzero-cli`](crates/gekkzero-cli) | `gekkzero` CLI (`bench`, `record-mcap`, `inspect-mcap`, `replay`) + zero-alloc test (first fix, outage, spoof, recovery) | `std` |
-| [`gekkzero-wasm`](crates/gekkzero-wasm) | Zero-bundler `#![no_std]` `wasm32-unknown-unknown` `cdylib` (**54.4 KiB gz**, `unreachable()` panic trap, `+atomics` guard) | `cdylib` |
+| [`gekkzero-wasm`](crates/gekkzero-wasm) | Zero-bundler `#![no_std]` `wasm32-unknown-unknown` `cdylib` (**54.9 KiB gz**, `unreachable()` panic trap, `+atomics` guard) | `cdylib` |
 
 *Binary ABI sizes (verified with `clang -std=c11` + `rustc` on `aarch64-apple-darwin` & `x86_64-linux-gnu`):* `ImuSample = 64 B` · `BaroSample = 24 B` · `GnssFix = 72 B` · `RawGnssSummary = 96 B` · `PositionSolution = 200 B`.
 
@@ -611,17 +611,17 @@ Reproduce locally with `cargo run --release -p gekkzero-cli -- bench --verify-de
 
 | Scenario | ATE 2D (m) | Max (m) | Tunnel Exit (m) | TTD (s) | False Spoofs | Jam / MP | Tick p99 (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: | :---: | ---: |
-| `clean_highway` | **0.85** | 2.40 | — | — | **0** | `-/-` | 54.8 |
-| `dubai_marina_multipath` | **1.37** | 2.68 | — | — | **0** | `-/M` | 55.8 |
-| `shindagha_tunnel_60s` *(graph-free)* | 4.50 | 10.26 | 7.3 | — | **0** | `J/-` | 55.3 |
-| `spoof_teleport_5km` | 4.06 | 9.67 | — | **1.0** | **0** | `-/-` | 54.7 |
-| `spoof_frog_boil_2mps` *(3.5 m/s ramp)* | 3.02 | 6.35 | — | **1.0** | **0** | `-/-` | 50.7 |
-| `broadband_jammer` | 3.78 | 9.62 | — | — | **0** | `J/-` | 54.5 |
-| `urban_stop_and_go` | **0.72** | 3.23 | — | — | **0** | `-/-` | 76.3 |
-| `urban_portrait_mount` *(tilted phone)* | **0.71** | 3.23 | — | — | **0** | `-/-` | 76.3 |
-| `urban_app_suspended` *(no data for 10 s)* | **0.86** | 3.23 | — | — | **0** | `J/-` | 76.4 |
+| `clean_highway` | **0.85** | 2.40 | — | — | **0** | `-/-` | 23.6 |
+| `dubai_marina_multipath` | **1.37** | 2.68 | — | — | **0** | `-/M` | 20.5 |
+| `shindagha_tunnel_60s` *(graph-free)* | 4.50 | 10.26 | 7.3 | — | **0** | `J/-` | 15.1 |
+| `spoof_teleport_5km` | 4.06 | 9.67 | — | **1.0** | **0** | `-/-` | 15.1 |
+| `spoof_frog_boil_2mps` *(3.5 m/s ramp)* | 3.02 | 6.35 | — | **1.0** | **0** | `-/-` | 15.1 |
+| `broadband_jammer` | 3.78 | 9.62 | — | — | **0** | `J/-` | 15.1 |
+| `urban_stop_and_go` | **0.72** | 3.23 | — | — | **0** | `-/-` | 41.1 |
+| `urban_portrait_mount` *(tilted phone)* | **0.71** | 3.23 | — | — | **0** | `-/-` | 41.4 |
+| `urban_app_suspended` *(no data for 10 s)* | **0.86** | 3.23 | — | — | **0** | `J/-` | 41.7 |
 
-*Bit-exact replay determinism: **PASS** · Heap allocations in the engine, from first fix through outage, spoof and recovery: **0** · Tick times depend on the machine · The error never exceeded `hpl_m` or `vpl_m` where the engine vouched for them · The first six scenarios set `EngineConfig::mount`; in the `urban_*` ones the engine finds the mounting · Simulated sensors are cleaner than a phone's: `shindagha_tunnel_60s` runs graph-free and still stays far below the drift budget of a real phone in [RFC-0001 §8](docs/RFC-0001.md). Real-world RTK Dubai drive logs are the next benchmark milestone.*
+*Values of v0.3.1, from the [CI run of the release commit](https://github.com/GekkGo/gekkzero/actions/runs/52945962925) · Bit-exact replay determinism: **PASS** · Heap allocations in the engine, from first fix through outage, spoof and recovery: **0** · Tick times depend on the machine · The error never exceeded `hpl_m` or `vpl_m` where the engine vouched for them · The first six scenarios set `EngineConfig::mount`; in the `urban_*` ones the engine finds the mounting · Simulated sensors are cleaner than a phone's: `shindagha_tunnel_60s` runs graph-free and still stays far below the drift budget of a real phone in [RFC-0001 §8](docs/RFC-0001.md). Real-world RTK Dubai drive logs are the next benchmark milestone.*
 
 ### On recorded drives
 
@@ -769,7 +769,7 @@ Check [which tests to run](CONTRIBUTING.md#what-to-check) for your change. Befor
 
 We’d love to hear what you’re building. Share your project in [Show and tell](https://github.com/GekkGo/gekkzero/discussions/categories/show-and-tell) and let us know if we can feature it here.
 
-A mention is always welcome. For research, cite the version you used, with [CITATION.cff](CITATION.cff) and the DOI of that version on Zenodo: v0.3.0 is [10.5281/zenodo.25706160](https://doi.org/10.5281/zenodo.25706160). The [project DOI](https://doi.org/10.5281/zenodo.25706159) links to the latest archived version. Mentions and citations are optional. The [license terms](#license-and-data-hygiene) still apply.
+A mention is always welcome. For research, cite the version you used, with [CITATION.cff](CITATION.cff) and the DOI of that version on Zenodo: v0.3.1 is [10.5281/zenodo.25831766](https://doi.org/10.5281/zenodo.25831766). The [project DOI](https://doi.org/10.5281/zenodo.25706159) links to the latest archived version. Mentions and citations are optional. The [license terms](#license-and-data-hygiene) still apply.
 
 ## Documentation and license
 
