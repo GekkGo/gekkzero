@@ -31,7 +31,7 @@ repository.
 ### If the lead maintainer cannot act
 
 The aim is that a release is possible within a week. With the trusted publishers set up, a second administrator of the
-GitHub organization who may approve the `crates-io` environment can publish new versions of the existing crates, without
+GitHub organization, the [continuity backup](../GOVERNANCE.md#continuity), who may approve the `crates-io` environment can publish new versions of the existing crates, without
 owning them on crates.io or holding any password of another person. They would:
 
 1. Merge through a pull request as usual. An organization administrator can change who may approve or bypass, and records
