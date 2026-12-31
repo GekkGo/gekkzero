@@ -67,7 +67,10 @@ The source archives that GitHub generates for every tag ("Source code") are not 
 Crates published by the [publish workflow](.github/workflows/publish.yml) are attested too. Download a `.crate` file from `https://static.crates.io/crates/NAME/NAME-VERSION.crate` and run:
 
 ```bash
-gh attestation verify NAME-VERSION.crate --repo GekkGo/gekkzero --signer-workflow GekkGo/gekkzero/.github/workflows/publish.yml
+gh attestation verify NAME-VERSION.crate --repo GekkGo/gekkzero \
+  --signer-workflow GekkGo/gekkzero/.github/workflows/publish.yml \
+  --source-digest RELEASE_COMMIT \
+  --deny-self-hosted-runners
 ```
 
 Versions up to 0.3.0 were uploaded by hand and have no attestation.

@@ -5,9 +5,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [0.3.1] - 2026-12-30
+## [0.3.1] - 2026-12-31
 
-A maintenance release. The nine benchmark digests are the same as with 0.3.0, and no public item of the Rust API or of the C ABI has changed.
+A maintenance release, and the first with a signed tag. The nine benchmark digests are the same as with 0.3.0, and no public item of the Rust API or of the C ABI has changed.
 
 ### Known limitations
 - **After a GNSS outage, a false position can be trusted.** A signal that returns at a wrong position, with velocities that fit the drive, can be reported as `Nominal` with a radius that does not reach the true position. 0.3.0 does the same, and this release does not fix it. Right after an outage, do not rely on `Nominal` or `hpl_m` alone: compare with a source other than GNSS.
@@ -26,17 +26,26 @@ A maintenance release. The nine benchmark digests are the same as with 0.3.0, an
 ### Demo
 - Home and End move between the code tabs ([#93](https://github.com/GekkGo/gekkzero/pull/93) by [@jay23606](https://github.com/jay23606)), Escape returns the focus to the menu button ([#89](https://github.com/GekkGo/gekkzero/pull/89) by [@jay23606](https://github.com/jay23606)), and the result tables have accessible names ([#77](https://github.com/GekkGo/gekkzero/pull/77) by [@sarthakshetty94](https://github.com/sarthakshetty94)).
 
+### Signed releases
+- The tag `v0.3.1` is signed with an SSH key of the maintainer. The public key is in [`.github/release-signers`](.github/release-signers) and on the maintainer's GitHub profile.
+- The crates are published by the [publish workflow](.github/workflows/publish.yml) with crates.io Trusted Publishing, so no registry token is stored. Each uploaded package has a signed build attestation.
+- The release files, which now include a source archive, and their `SHA256SUMS.txt` are attested by the [release workflow](.github/workflows/release-assets.yml).
+- [SECURITY.md](SECURITY.md#verifying-release-assets) says how to check the tag, the files and the crates. Releases up to 0.3.0 have no signed tag and no attested crates.
+
 ### Tests
 - Property tests feed seeded random and damaged input to the tile reader, the road matcher, the trace readers and the C ABI ([#74](https://github.com/GekkGo/gekkzero/pull/74) by [@Nitjsefnie](https://github.com/Nitjsefnie)).
 - More tests of the phone log converter and the UrbanNav tools ([#78](https://github.com/GekkGo/gekkzero/pull/78), [#79](https://github.com/GekkGo/gekkzero/pull/79), [#92](https://github.com/GekkGo/gekkzero/pull/92) by [@daoyyy7777](https://github.com/daoyyy7777), [#102](https://github.com/GekkGo/gekkzero/pull/102) by [@namanraii](https://github.com/namanraii)).
 - Tests of the demo, the Python tools and more of the engine, with statement coverage ([#85](https://github.com/GekkGo/gekkzero/pull/85)).
+- A test keeps unknown fault bits visible in the replay output ([#104](https://github.com/GekkGo/gekkzero/pull/104) by [@sar-kaar](https://github.com/sar-kaar)).
 
 ### Build and release
-- The crates can be published with crates.io Trusted Publishing, release tags are signed, and the release files include an attested source archive ([#86](https://github.com/GekkGo/gekkzero/pull/86)).
-- The publish workflow no longer tries to upload `gekkzero-ffi`, which is not published, and it dry-runs the upload before asking for approval.
+- Trusted Publishing, signed tags and the attested source archive were set up in [#86](https://github.com/GekkGo/gekkzero/pull/86), and the signing key was registered in [#90](https://github.com/GekkGo/gekkzero/pull/90).
+- The publish workflow no longer tries to upload `gekkzero-ffi`, which is not published. It dry-runs the upload before asking for approval, and it attests the packages also when an upload stops half way.
 - The copied JavaScript and fonts are recorded and checked in CI ([#84](https://github.com/GekkGo/gekkzero/pull/84)).
 
 ### Documentation
+- A new README opening and website, and guidance for first-time contributors ([#55](https://github.com/GekkGo/gekkzero/pull/55), [#72](https://github.com/GekkGo/gekkzero/pull/72), [#73](https://github.com/GekkGo/gekkzero/pull/73)).
+- The project has the [OpenSSF Best Practices passing badge](https://www.bestpractices.dev/projects/18914) ([#81](https://github.com/GekkGo/gekkzero/pull/81)).
 - A top-level [LICENSE](LICENSE), [governance](GOVERNANCE.md), the [roadmap](docs/ROADMAP.md) and a security assurance case ([#80](https://github.com/GekkGo/gekkzero/pull/80), [#82](https://github.com/GekkGo/gekkzero/pull/82), [#83](https://github.com/GekkGo/gekkzero/pull/83)).
 
 ### Compatibility
