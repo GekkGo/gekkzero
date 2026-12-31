@@ -744,6 +744,7 @@ erDiagram
 - The road matcher is wired into the Rust engine (`update_map_match_*` / `apply_map_match_*`); C ABI/WASM bindings and a full-city OSM compiler are not built yet.
 - On a single-antenna phone, detection of a well-matched false signal cannot be guaranteed.
 - After a GNSS outage, a signal that returns at a wrong position can be reported as `Nominal` with a radius that does not reach the true position. Do not rely on `Nominal` alone right after an outage.
+- A `ConfirmedSpoof` alarm can last for minutes while GNSS keeps giving fixes (264 s in one recording of a phone in a car, see the [changelog](CHANGELOG.md)). Do not treat it on its own as proof of interference.
 - Not certified for safety-of-life use.
 - Planned work and what is out of scope: [roadmap](docs/ROADMAP.md). How decisions are made: [governance](GOVERNANCE.md).
 

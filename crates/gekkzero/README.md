@@ -142,6 +142,8 @@ C and C++ hosts use the header and the library of the
 - No attack on a moving car has been tested, and pulls that begin gently are mostly missed.
 - After a GNSS outage, a signal that returns at a wrong position can be reported as `Nominal` with a radius
   that does not reach the true position. Do not rely on `Nominal` alone right after an outage.
+- A `ConfirmedSpoof` alarm can last for minutes while GNSS keeps giving fixes (264 s in one recording of a
+  phone in a car). Do not treat it on its own as proof of interference.
 - The defaults suit a phone in a car: a 1.8 m lever arm to the rear axle, and a vehicle that moves the way it
   points. Call `set_transit_ambiguity(true)` on a ferry or a car train.
 
