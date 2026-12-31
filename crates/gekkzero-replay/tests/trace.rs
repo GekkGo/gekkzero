@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use gekkzero_core::types::{
-    BaroSample, CapabilityTier, GnssFix, IntegrityState, PositionSolution, RawGnssSummary,
-    SensorEvent, SpeedSample,
+    BaroSample, CapabilityTier, GnssFix, ImuSample, IntegrityState, PositionSolution,
+    RawGnssSummary, SensorEvent, SpeedSample,
 };
 use gekkzero_replay::{
     ScenarioKind, generate_scenario, read_events_jsonl, read_scenario_mcap, replay_events,
@@ -128,19 +128,20 @@ fn a_line_that_is_not_utf8_is_reported_with_its_number() {
     assert!(error.starts_with("line 3: "), "{error}");
 }
 
+fn speed(mono_ns: u64, speed_mps: f64) -> SensorEvent {
+    SensorEvent::Speed(SpeedSample {
+        mono_ns,
+        speed_mps,
+        std_mps: 1.0,
+    })
+}
+
 #[test]
 fn a_last_line_without_a_newline_is_read() {
     let path = temp_file("no_final_newline.jsonl");
     let first = r#"{"Speed":{"mono_ns":1,"speed_mps":1,"std_mps":1}}"#;
     let last = r#"{"Speed":{"mono_ns":2,"speed_mps":3,"std_mps":1}}"#;
     std::fs::write(&path, format!("{first}\n\n{last}")).unwrap();
-    let speed = |mono_ns, speed_mps| {
-        SensorEvent::Speed(SpeedSample {
-            mono_ns,
-            speed_mps,
-            std_mps: 1.0,
-        })
-    };
     assert_same(
         &[speed(1, 1.0), speed(2, 3.0)],
         &read_events_jsonl(&path).unwrap(),
@@ -224,4 +225,96 @@ fn replay_goes_on_after_the_imu_has_stopped() {
     assert_eq!(replay.solutions.last().unwrap().mono_ns, end_ns);
     let jammed = |s: &PositionSolution| s.integrity == IntegrityState::JammedDenied;
     assert!(replay.solutions.iter().any(jammed));
+}
+
+fn imu(mono_ns: u64) -> SensorEvent {
+    SensorEvent::Imu(ImuSample {
+        mono_ns,
+        accel_mps2: [0.0, 0.0, 9.81],
+        gyro_rad_s: [0.0; 3],
+        die_temp_c: 25.0,
+    })
+}
+
+#[test]
+fn replay_steps_at_100_ms_but_not_at_60_s() {
+    // Start away from zero to measure the gap from the preceding step. The last
+    // timestamp in each row is the flush, which repeats the last step's time.
+    let start = 1_000_000_000;
+    let gap = start + 100_000_000;
+    let limit = start + 60_000_000_000;
+    for (t, expected, dropped) in [
+        // The speed sample can take over the clock starting at 100 ms.
+        (gap - 1, &[start, start][..], 0),
+        (gap, &[start, gap, gap], 0),
+        (gap + 1, &[start, gap + 1, gap + 1], 0),
+        // At 60 s the clock stays put and the far-future sample is discarded.
+        (limit - 1, &[start, limit - 1, limit - 1], 0),
+        (limit, &[start, start], 1),
+        (limit + 1, &[start, start], 1),
+    ] {
+        let replay = replay_events(&[imu(start), speed(t, 2.0)], CapabilityTier::PvtOnly);
+        let times: Vec<_> = replay.solutions.iter().map(|s| s.mono_ns).collect();
+        assert_eq!(times, expected, "speed at {t}");
+        assert_eq!(
+            (replay.refused, replay.dropped),
+            (0, dropped),
+            "speed at {t}"
+        );
+    }
+}
+
+#[test]
+fn replay_gives_the_next_imu_priority_on_a_tie() {
+    let start = 1_000_000_000;
+    let next = start + 200_000_000;
+    // A speed sample in the gap earns its own step only before the next IMU.
+    // Even a later timestamp may arrive first.
+    for (t, expected) in [
+        (next - 1, &[start, next - 1, next, next][..]),
+        (next, &[start, next, next]),
+        (next + 1, &[start, next, next]),
+    ] {
+        let events = [imu(start), speed(t, 2.0), imu(next)];
+        let replay = replay_events(&events, CapabilityTier::PvtOnly);
+        let times: Vec<_> = replay.solutions.iter().map(|s| s.mono_ns).collect();
+        assert_eq!(times, expected, "speed at {t}");
+        assert_eq!((replay.refused, replay.dropped), (0, 0));
+    }
+}
+
+#[test]
+fn replay_flushes_a_late_fix_without_rewinding() {
+    let start = 1_000_000_000;
+    let next = start + 200_000_000;
+    let late = next - 10_000_000;
+    let fix = SensorEvent::Gnss(GnssFix {
+        mono_ns: late,
+        utc_ns: 0,
+        lat_deg: 25.2,
+        lon_deg: 55.27,
+        alt_ellipsoid_m: -17.2,
+        h_acc_m: 3.0,
+        v_acc_m: 5.0,
+        vel_enu_mps: [0.0; 3],
+        speed_acc_mps: 0.0,
+        has_velocity: false,
+        is_mock_or_simulated: false,
+        is_accessory_gnss: false,
+        ext_time_delta_s: f32::NAN,
+    });
+    let events = [
+        imu(start),
+        imu(next),
+        imu(late),             // Still steps, without moving the clock backwards.
+        speed(late, f64::NAN), // Refused at input, never dropped by the reorder queue.
+        fix,                   // Inside the reorder window. Only the flush can use it.
+    ];
+    let replay = replay_events(&events, CapabilityTier::PvtOnly);
+    let times: Vec<_> = replay.solutions.iter().map(|s| s.mono_ns).collect();
+    assert_eq!(times, [start, next, next, next]);
+    assert!(times.is_sorted());
+    assert_eq!((replay.refused, replay.dropped), (1, 0));
+    assert_eq!(replay.solutions[2].integrity, IntegrityState::Uninit);
+    assert_ne!(replay.solutions[3].integrity, IntegrityState::Uninit);
 }
