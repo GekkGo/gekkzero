@@ -85,6 +85,39 @@ flagged in time by both engines; of 13 pulls at 2 m/s, 5 before and 11 after. Si
 Runs of one drive share the same car, streets and truth, so they are not independent tests. Two held-out
 drives in one city say little about other cities, phones or real attacks.
 
+## Compare two city runs
+
+From `bench/urbannav`, put each engine in its own file. For example, split the published
+[city results](retest-city.csv) and compare all 108 settings with Python 3:
+
+```sh
+python3 -I - <<'PY'
+import csv
+with open("retest-city.csv", newline="") as source:
+    header, *rows = csv.reader(source)
+for engine in ("1a83c79", "c15e9bd"):
+    with open(engine + ".csv", "w", newline="") as target:
+        writer = csv.writer(target)
+        writer.writerow(header)
+        writer.writerows(row for row in rows if row[0] == engine)
+PY
+python3 -I compare_city.py 1a83c79.csv c15e9bd.csv
+```
+
+Each output row gives the candidate minus the baseline for the same drive, IMU, receiver and speed
+accuracy. For example, on the medium drive with the phone IMU and Pixel 4, median error fell from
+3.807 to 3.402 m. The exit error fell by 275.180 m and the alarm lasted 93.9 s less:
+
+```csv
+drive,imu,receiver,speed_acc_mps,baseline_engine,candidate_engine,match,delta_median_err_m,delta_exit_err_m,delta_alarm_s
+medium,phone,google.pixel4,missing,1a83c79,c15e9bd,paired,-0.405,-275.180,-93.9
+```
+
+Positive error deltas flag regressions. A blank or `missing` speed accuracy pairs only with another
+missing accuracy. Zero is a separate setting. A missing measurement on either side gives a `missing`
+delta. Unpaired rows say `baseline_only` or `candidate_only`. Duplicate settings within one input
+are an error, even if the engine names differ.
+
 ## Reproduce
 
 Download into one folder per drive: the phone's IMU as `phone/phone_imu.csv`, the Xsens as
