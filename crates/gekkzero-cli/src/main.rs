@@ -450,3 +450,21 @@ fn reason_names(mut bits: u64) -> String {
     }
     found.join(" ")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UNKNOWN: u64 = 1 << 63;
+
+    #[test]
+    fn reason_names_keep_unknown_bits() {
+        assert_eq!(reason_names(0), "-");
+        assert_eq!(reason_names(fault_reasons::MOCK_LOCATION), "MOCK_LOCATION");
+        assert_eq!(
+            reason_names(fault_reasons::MOCK_LOCATION | UNKNOWN),
+            "MOCK_LOCATION 0x8000000000000000"
+        );
+        assert_eq!(reason_names(UNKNOWN), "0x8000000000000000");
+    }
+}
