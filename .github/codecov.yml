@@ -1,0 +1,6 @@
+# Only main is uploaded, for the README badge. The minimum percentages are enforced by tools/coverage/run.sh.
+comment: false
+coverage:
+  status:
+    project: off
+    patch: off

@@ -25,6 +25,9 @@ the test when its name does not say it.
 `tools/coverage/run.sh` measures all three parts and writes the reports to `target/coverage/`. The
 [coverage workflow](../.github/workflows/coverage.yml) runs it for every pull request. It is not a required check.
 
+The coverage badge in the README comes from [Codecov](https://codecov.io/gh/GekkGo/gekkzero), which receives the Rust and
+Python results of `main`. It shows line coverage, without the demo JavaScript, so it differs from the statement numbers here.
+
 It needs Rust with the `wasm32-unknown-unknown` target and the `llvm-tools-preview` component, `cargo-llvm-cov`,
 `cargo-nextest`, Node.js 22 or later, and the Python packages of `bench/requirements.txt` and
 `tools/coverage/requirements.txt`. `tools/coverage/run.sh python` runs one part.
