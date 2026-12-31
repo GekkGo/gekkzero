@@ -1,5 +1,6 @@
 //! `gekkzero` CLI — benchmark scorecard, trace recording, inspection and replay.
 
+use std::cmp::Ordering;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -25,6 +26,7 @@ Commands:
                    --out FILE             default: named after the scenario or the events file
   inspect-mcap FILE
                  Show what a trace contains
+                   --timing              show timestamp repeats, reversals and gaps per sensor
   replay FILE    Run the engine on a trace and show when and why its trust state changed
                    --tier TIER            default raw-gnss, or pvt-only without raw GNSS events
 
@@ -88,7 +90,7 @@ fn run(args: &[String], out: &mut impl Write) -> Result<(), Error> {
             let options = ["--scenario", "--seed", "--events", "--out"];
             record(&Args::parse(rest, &options, &[], 0)?, out)
         }
-        "inspect-mcap" => inspect(Args::parse(rest, &[], &[], 1)?.file()?, out),
+        "inspect-mcap" => inspect(&Args::parse(rest, &[], &["--timing"], 1)?, out),
         "replay" => replay(&Args::parse(rest, &["--tier"], &[], 1)?, out),
         other => Err(Error::Usage(format!("unknown command '{other}'"))),
     }
@@ -285,7 +287,8 @@ fn read_trace(file: &str) -> Result<Vec<SensorEvent>, Error> {
     Ok(events)
 }
 
-fn inspect(file: &str, out: &mut impl Write) -> Result<(), Error> {
+fn inspect(args: &Args, out: &mut impl Write) -> Result<(), Error> {
+    let file = args.file()?;
     let events = read_trace(file)?;
     writeln!(out, "Read {} events from {file}", events.len())?;
     writeln!(
@@ -295,7 +298,7 @@ fn inspect(file: &str, out: &mut impl Write) -> Result<(), Error> {
     )?;
     let start_ns = events.iter().map(SensorEvent::mono_ns).min().unwrap_or(0);
     let seconds = |ns: u64| (ns - start_ns) as f64 * 1e-9;
-    for kind in [
+    let kinds = [
         "Imu",
         "Baro",
         "Mag",
@@ -303,15 +306,16 @@ fn inspect(file: &str, out: &mut impl Write) -> Result<(), Error> {
         "CoarseAnchor",
         "Gnss",
         "RawGnss",
-    ] {
-        let times = || {
-            let same = events.iter().filter(|e| kind_name(e) == kind);
-            same.map(SensorEvent::mono_ns)
-        };
-        let (Some(first), Some(last)) = (times().min(), times().max()) else {
+    ];
+    let times = |kind: &'static str| {
+        let same = events.iter().filter(move |e| kind_name(e) == kind);
+        same.map(SensorEvent::mono_ns)
+    };
+    for kind in kinds {
+        let (Some(first), Some(last)) = (times(kind).min(), times(kind).max()) else {
             continue;
         };
-        let n = times().count();
+        let n = times(kind).count();
         // One sample has no interval and keeps its 0.0. Samples that share one instant have no
         // interval either: no rate can be read from them.
         let hz = match n {
@@ -326,6 +330,35 @@ fn inspect(file: &str, out: &mut impl Write) -> Result<(), Error> {
             seconds(first),
             seconds(last)
         )?;
+    }
+    if args.get("--timing").is_some() {
+        writeln!(
+            out,
+            "\n{:<14} {:>8} {:>9} {:>12}",
+            "Kind", "Equal", "Backwards", "Max_gap_ns"
+        )?;
+        for kind in kinds {
+            let mut arrivals = times(kind);
+            let Some(mut previous) = arrivals.next() else {
+                continue;
+            };
+            let (mut equal, mut backwards, mut max_gap) = (0_usize, 0_usize, 0);
+            for now in arrivals {
+                match now.cmp(&previous) {
+                    Ordering::Equal => equal += 1,
+                    Ordering::Less => backwards += 1,
+                    Ordering::Greater => max_gap = max_gap.max(now - previous),
+                }
+                // A late sample is still the predecessor of the next arrival.
+                previous = now;
+            }
+            let gap = if max_gap == 0 {
+                "-".to_string()
+            } else {
+                max_gap.to_string()
+            };
+            writeln!(out, "{kind:<14} {equal:>8} {backwards:>9} {gap:>12}")?;
+        }
     }
     Ok(())
 }
