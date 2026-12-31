@@ -5,7 +5,7 @@ the [changelog of GekkZero](https://github.com/GekkGo/gekkzero/blob/main/CHANGEL
 
 ## [0.1.0] - Unreleased
 
-The first version. It contains the engine 0.3.0 with the later changes on `main`.
+The first version. It contains the engine 0.3.1.
 
 ### Added
 - `replay`, `read_events` and `write_mcap` for recordings in MCAP and JSON Lines, also compressed with gzip.
