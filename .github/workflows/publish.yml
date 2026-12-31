@@ -85,11 +85,14 @@ jobs:
             exit 0
           fi
           cargo publish --locked "${missing[@]}"
-      - name: Find the packages that were uploaded
+      # Also after an upload that failed half way: a rerun skips the crates that are up, so
+      # this is the only chance to attest them.
+      - name: Find the packages that were built
         id: packages
+        if: ${{ !cancelled() && steps.auth.outcome == 'success' }}
         run: |
           if compgen -G 'target/package/*.crate' > /dev/null; then echo found=true >> "$GITHUB_OUTPUT"; fi
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        if: steps.packages.outputs.found
+        if: ${{ !cancelled() && steps.packages.outputs.found }}
         with:
           subject-path: target/package/*.crate
