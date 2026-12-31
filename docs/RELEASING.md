@@ -183,6 +183,7 @@ for yanking: that stays with the owners.
   ```
 
 - `.cargo_vcs_info.json` in the downloaded packages names the commit.
+- The attestation of each downloaded package [verifies](../SECURITY.md#crates). Do this before the release notes say so.
 
 ## 4. Create the GitHub release
 
