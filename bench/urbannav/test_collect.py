@@ -1,5 +1,6 @@
 """Run with python3 -m unittest discover -s bench/urbannav from the repository root."""
 
+import csv
 import json
 import os
 import tempfile
@@ -73,3 +74,45 @@ class CityRows(unittest.TestCase):
                           "5a_no_alarm_on_good_fix": "fail"})
         self.assertEqual({k: speed[k] for k in MARKS}, dict.fromkeys(MARKS, "pass"))
         self.assertEqual((speed["heading_known_windows"], speed["alarm_s"]), (1, 0.0))
+
+
+ATTACKS = {
+    "jump-60": {
+        "attack": "jump", "begin_s": 60.0, "caught_after_s": 4.123456, "alarm_before": False,
+        "max_err_m": 21.5, "passes": True,
+    },
+    # Never caught, so there is no time to report.
+    "pull-120": {
+        "attack": "pull", "begin_s": 120.0, "caught_after_s": None, "alarm_before": True,
+        "max_err_m": 310.25, "passes": False,
+    },
+}
+
+
+class AttackRows(unittest.TestCase):
+    def test_a_caught_and_a_missed_attack_both_reach_the_csv_with_their_result(self):
+        with tempfile.TemporaryDirectory() as work:
+            with open(os.path.join(work, "attacks.json"), "w") as file:
+                json.dump(ATTACKS, file)
+            path = os.path.join(work, "attacks.csv")
+            collect.write(path, list(collect.attack_rows("1a83c79", "medium", work)))
+            with open(path, newline="") as file:
+                table = csv.DictReader(file)
+                rows = list(table)
+        # The published file's columns, which leave out the internal `passes`.
+        self.assertEqual(table.fieldnames, [
+            "engine", "drive", "attack", "begin_s", "caught_after_s", "alarm_before", "max_err_m",
+            "result",
+        ])
+        self.assertEqual(rows, [
+            {
+                "engine": "1a83c79", "drive": "medium", "attack": "jump", "begin_s": "60.0",
+                "caught_after_s": "4.123", "alarm_before": "False", "max_err_m": "21.5",
+                "result": "pass",
+            },
+            {
+                "engine": "1a83c79", "drive": "medium", "attack": "pull", "begin_s": "120.0",
+                "caught_after_s": "", "alarm_before": "True", "max_err_m": "310.25",
+                "result": "fail",
+            },
+        ])
