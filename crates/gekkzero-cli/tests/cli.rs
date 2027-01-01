@@ -212,6 +212,39 @@ fn replay_and_inspect_tables_are_right() {
     assert!((until - 110.0).abs() < 0.02, "{out}");
 }
 
+/// Someone comparing one drive at two tiers needs `--tier` to win over the tier the trace implies.
+#[test]
+fn replay_tier_option_wins_over_the_tier_of_the_trace() {
+    let events = generate_scenario(ScenarioKind::TunnelBlackout60s, 42).events;
+    let mut without_raw = events.clone();
+    without_raw.retain(|e| !matches!(e, SensorEvent::RawGnss(_)));
+    assert!(without_raw.len() < events.len(), "no raw GNSS to leave out");
+
+    for (name, events, automatic, option, chosen) in [
+        ("tier_raw.mcap", &events, "RawGnss", "pvt-only", "PvtOnly"),
+        (
+            "tier_pvt.mcap",
+            &without_raw,
+            "PvtOnly",
+            "raw-gnss",
+            "RawGnss",
+        ),
+    ] {
+        let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        write_events_mcap(&file, events, "tunnel").unwrap();
+        for (args, tier) in [
+            (&["replay", name][..], automatic),
+            (&["replay", name, "--tier", option], chosen),
+        ] {
+            let (code, out, err) = run(args);
+            assert_eq!((code, err.as_str()), (Some(0), ""), "{args:?}");
+            let header = out.lines().next().unwrap();
+            let tier = format!("CapabilityTier::{tier}");
+            assert!(header.contains(&tier), "{args:?}: {header}");
+        }
+    }
+}
+
 /// A rate is intervals over span, and samples at one instant have no span.
 #[test]
 fn inspect_prints_no_rate_for_samples_at_one_instant() {
