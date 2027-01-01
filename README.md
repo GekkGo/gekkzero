@@ -47,9 +47,11 @@ It is written in `no_std` Rust with no heap allocation: inertial dead reckoning,
 
 ## Make your first contribution
 
-You can start without navigation experience or a GPS receiver. Test a phone log parser with synthetic data, improve keyboard navigation in the demo, or try a guide and fix the first confusing step.
+New to GekkZero? Try a [simulated tunnel drive](#from-python) on your laptop. You can run it with the published Python package, without a GPS receiver or a recorded trip.
 
-**[Browse all starter issues](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)** · [Rust](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Arust) · [Python](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Apython) · [Web](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Aweb) · [Documentation](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Adocumentation) · [C and C++](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Ac-abi)
+For a first PR, try checking an exported CSV against its recording, testing a CLI error or improving keyboard navigation. The [contribution sprint](https://github.com/GekkGo/gekkzero/discussions/13) has examples and setup advice.
+
+**[Browse unassigned starter issues](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+-label%3A%22in+progress%22)** · [Rust](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+-label%3A%22in+progress%22+label%3Arust) · [Python](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+-label%3A%22in+progress%22+label%3Apython) · [Web](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+-label%3A%22in+progress%22+label%3Aweb) · [Documentation](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+-label%3A%22in+progress%22+label%3Adocumentation) · [C and C++](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+-label%3A%22in+progress%22+label%3Ac-abi)
 
 Check the issue for recent comments and linked PRs, then leave a short note about what you plan to try. [Draft PRs](CONTRIBUTING.md#good-first-contributions) are welcome. If you need help choosing, [tell us what you want to learn](https://github.com/GekkGo/gekkzero/discussions/13).
 
@@ -754,14 +756,14 @@ erDiagram
 
 ## Contributing
 
-You can help without a GNSS receiver or a background in navigation. [Pick a first issue](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or [ask for a suggestion](https://github.com/GekkGo/gekkzero/discussions/13).
+Use the links below to find open starter issues without an assignee or an **in progress** label. Check recent comments for volunteers before you start.
 
 | If you enjoy | A place to start |
 | --- | --- |
-| [Rust](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Arust) | Test the command line or measure how long a sensor update takes |
-| [Python](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Apython) | Check how the replay tools handle clocks and receiver logs |
-| [Web development](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Aweb) | Make the interactive demo easier to use |
-| [Documentation](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Adocumentation) | Run an example from a fresh checkout and explain the tricky steps |
+| [Rust](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+-label%3A%22in+progress%22+label%3Arust) | Check CLI messages or test a recording round trip |
+| [Python](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+-label%3A%22in+progress%22+label%3Apython) | [Set up the bindings](CONTRIBUTING.md#python-bindings) and check recordings, plots or data exports |
+| [Web development](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+-label%3A%22in+progress%22+label%3Aweb) | Make the interactive demo easier to use |
+| [Documentation](https://github.com/GekkGo/gekkzero/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+no%3Aassignee+-label%3A%22in+progress%22+label%3Adocumentation) | Run an example from a fresh checkout and explain the tricky steps |
 
 New to positioning? Try the [Learn GekkZero lessons](https://github.com/faseehfawaz/learn-gekkzero), then follow the [contributor guide](CONTRIBUTING.md#good-first-contributions) to open a PR here.
 
