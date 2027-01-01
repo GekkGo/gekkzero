@@ -179,6 +179,33 @@ All of them run without downloads, on simulated drives with fixed seeds.
 
 Every function and class is described in the [API reference](https://github.com/GekkGo/gekkzero/blob/main/python/docs/api.md).
 
+## How it relates to other packages
+
+GekkZero is a loosely coupled estimator with integrity checks: it takes the receiver's fixes and the motion sensors, one measurement at a time, and says what it trusts. It does not compute positions from pseudoranges, convert map projections or offer general filters. Other packages do, and combine with it:
+
+| Package | Use it for |
+| --- | --- |
+| [gnss_lib_py](https://github.com/Stanford-NavLab/gnss_lib_py) | Raw GNSS data: parsing many formats, satellite states, positioning from pseudoranges, fault detection |
+| [pyrtklib](https://github.com/IPNL-POLYU/pyrtklib) | RTKLIB from Python, for precise positioning from raw observations |
+| [PyMap3D](https://github.com/geospace-code/pymap3d), [pyproj](https://github.com/pyproj4/pyproj) | Coordinate conversions and map projections |
+| [FilterPy](https://github.com/rlabbe/filterpy) | Building your own Kalman and particle filters |
+| [NavPy](https://github.com/NavPy/NavPy), [AHRS](https://github.com/Mayitzin/ahrs), [scikit-kinematics](https://github.com/thomas-haslwanter/scikit-kinematics) | Attitude, rotations and navigation math in Python |
+
+## Methods and references
+
+The engine's [design document](https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md) describes what it does. It builds on established methods:
+
+- the error-state Kalman filter: J. Sola, [Quaternion kinematics for the error-state Kalman filter](https://arxiv.org/abs/1711.02508), 2017,
+- first-estimates Jacobians: G. Huang, A. Mourikis and S. Roumeliotis, [Observability-based rules for designing consistent EKF SLAM estimators](https://doi.org/10.1177/0278364909353640), IJRR, 2010,
+- receiver autonomous integrity monitoring: R. G. Brown, [A baseline GPS RAIM scheme](https://doi.org/10.1002/j.2161-4296.1992.tb02278.x), Navigation, 1992. The host computes these statistics, the engine judges them,
+- cumulative sum tests: E. S. Page, [Continuous inspection schemes](https://doi.org/10.1093/biomet/41.1-2.100), Biometrika, 1954.
+
+How GekkZero combines its checks, the thresholds and the rules for trusting a signal again are its own engineering. **They have not been peer reviewed**, and the protection level is not a certified bound.
+
+## Cite
+
+Cite the version you used, with the [CITATION.cff](https://github.com/GekkGo/gekkzero/blob/main/CITATION.cff) of the repository or the DOI [10.5281/zenodo.25706159](https://doi.org/10.5281/zenodo.25706159), and note `gekkzero.__version__` and `gekkzero.ENGINE_VERSION`.
+
 ## Platforms
 
 CPython 3.11 and later on Linux (x86-64, ARM64), macOS (Apple Silicon, Intel) and Windows (x86-64). The free-threaded builds of Python are not supported yet.
