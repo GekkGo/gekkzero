@@ -10,16 +10,24 @@ Use it to
 - try out tunnels, jammers and spoofing on simulated drives with a known true position,
 - feed your own sensors to the engine, one measurement at a time.
 
-> **Status: alpha.** The interface may still change between minor versions. GekkZero is not certified for navigation or for safety, and it cannot detect every false signal. See [Limits](#limits).
+> **Status: alpha, for research and evaluation.** The interface may still change between minor versions. GekkZero is not certified for navigation or for safety, and it cannot detect every false signal.
+>
+> Two known problems of engine 0.3.1 matter for any result you report:
+>
+> - **After a GNSS outage, a false position can be trusted.** A signal that returns in the wrong place can be reported as `NOMINAL`, with a radius that does not reach the true position.
+> - **A spoofing alarm can last for minutes while GNSS keeps giving fixes.** In one recording from one phone in a car the engine stayed in `CONFIRMED_SPOOF` for 264 seconds and `hpl_m` grew past 1 km. That recording has no reference track. Vibration that biases the gyroscope calibration is the suspected cause ([issue 107](https://github.com/GekkGo/gekkzero/issues/107)).
+>
+> See [Limits](#limits).
 
 ## Install
 
-The package is not on PyPI yet. Until then it is built from the repository, which needs Python 3.11 or later, [Rust](https://rustup.rs) 1.85 or later and a C compiler:
-
 ```sh
-git clone https://github.com/GekkGo/gekkzero
-python -m pip install ./gekkzero/python
+python -m pip install gekkzero
 ```
+
+This needs Python 3.11 or later. There are ready-made wheels for the [platforms](#platforms) below, so no Rust or C compiler is needed there. NumPy, pandas and Matplotlib are optional: `python -m pip install "gekkzero[pandas]"`, or `[numpy]` or `[plot]`.
+
+On other platforms `pip` builds from source, which needs [Rust](https://rustup.rs) 1.85 or later and a C compiler. To work on the package itself, follow [Python bindings](https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md#python-bindings) in the contributor guide.
 
 ## First steps
 
@@ -68,6 +76,8 @@ Other MCAP files, for example from ROS, have to be converted. Build the events y
 
 Keep events in the order in which they **arrived**, not sorted by time. The engine sorts late samples itself.
 
+`replay` does not know how the device is mounted in the car, so the engine has to find out. With `Engine(mount=...)` you can tell it. This also means that `replay(drive.events)` of a simulated drive does not repeat the numbers of `simulate`, which configures the mount for the highway, tunnel, spoofing and jammer drives. The difference is large after an outage.
+
 `replay` always starts with a new engine. It picks the tier `RAW_GNSS` if the recording has raw GNSS events and `PVT_ONLY` otherwise, like the command line tool. A file that cannot be read raises `TraceError`. An event with impossible values does not: the engine leaves it out and counts it in `refused`.
 
 `gekkzero.recordings` reads the exports of the GekkGo test app. It is provisional.
@@ -97,8 +107,9 @@ if solution.has_position:
 
 - Push every IMU sample, ideally at 100 Hz, and call `step` after each. At most 256 events wait for the next `step`.
 - `step(now)` holds back the last 60 ms so that late samples can be put in order. `flush(now)` processes them all, for the end of a drive.
+- `now` should never go back. If it goes back by more than 1 s, the engine takes this for another recording and starts afresh.
 - There is no position before the first usable fix. `has_position` is False then, and latitude and longitude are NaN.
-- Pass `None` for an accuracy that the receiver does not report. Do not make one up. Leave out measurements that you do not have.
+- Pass `None` for an accuracy that the receiver does not report. Do not make one up, and do not pass infinity. Leave out measurements that you do not have.
 - `push` methods return False if the engine refuses a sample because of impossible values. A wrong type or length raises an exception.
 - `reset()` starts again as a new engine.
 - There are also `push_baro`, `push_mag` and `push_speed`, and `push` for event objects such as `ImuSample`.
@@ -111,7 +122,7 @@ An engine belongs to one thread at a time. Use one engine per thread. `replay`, 
 | --- | --- |
 | `mono_ns` | nanoseconds of one monotonic clock that keeps running while the device sleeps, at the time of measurement |
 | `utc_ns` | nanoseconds since 1970, or None. Never used for ordering |
-| Latitude, longitude | degrees, WGS 84 |
+| Latitude, longitude | degrees, WGS 84. Latitudes outside ±90 are refused, longitudes only outside ±360, so check the range yourself |
 | `alt_ellipsoid_m` | metres above the WGS 84 ellipsoid, not above the sea |
 | `alt_msl_m` | metres above mean sea level, from a coarse model of the geoid |
 | `vel_enu_mps`, `cov_enu_m2` | east, north, up |
@@ -150,9 +161,9 @@ Three figures are easily confused:
 records = result.to_records()  # a list of dicts, no other package needed
 ```
 
-With NumPy, `result.to_numpy()` gives one array per field. With pandas, `result.to_dataframe()` gives a table. Both are optional: install the extras `numpy`, `pandas` or `plot`, for example with `python -m pip install "./gekkzero/python[pandas]"`.
+With NumPy, `result.to_numpy()` gives one array per field. With pandas, `result.to_dataframe()` gives a table. Both need the [optional extras](#install).
 
-For results that others can compute again, note `gekkzero.__version__`, `gekkzero.ENGINE_VERSION`, `gekkzero.ENGINE_COMMIT`, the tier and the seed. The version of the package and that of the engine are independent.
+For results that others can compute again, note `gekkzero.__version__`, `gekkzero.ENGINE_VERSION`, `gekkzero.ENGINE_COMMIT`, the tier and the seed. The version of the package and that of the engine are independent. In a wheel from PyPI, `ENGINE_COMMIT` is the commit of the engine's release, from which the engine in it was compiled. It is None for a build from the source distribution.
 
 The [examples](https://github.com/GekkGo/gekkzero/tree/main/python/examples) show a simulated outage, a replay, live measurements, an export and a plot, and there is a notebook.
 
@@ -162,8 +173,12 @@ CPython 3.11 and later on Linux (x86-64, ARM64), macOS (Apple Silicon, Intel) an
 
 ## Limits
 
-- GekkZero is spoof resistant, not spoof proof. A slow enough deception can look like ordinary sensor error. After a long outage a false signal can be accepted. See the [open issues](https://github.com/GekkGo/gekkzero/issues) and [Status and limits](https://github.com/GekkGo/gekkzero#status-and-limits).
-- The simulated drives do not replace tests with real sensors.
+- GekkZero is spoof resistant, not spoof proof. A slow enough deception can look like ordinary sensor error, and on a phone with one antenna detection cannot be guaranteed.
+- After an outage, do not rely on `NOMINAL` or `hpl_m` alone. Compare with a source other than GNSS.
+- Do not take `CONFIRMED_SPOOF` on its own as proof of deliberate interference. Wrong receiver speeds, a signal returning after an outage and vibration can all raise alarms.
+- Without GNSS the position comes from the motion sensors and drifts. The results depend on the quality of the sensors and of their time stamps.
+- See the [open issues](https://github.com/GekkGo/gekkzero/issues) and [Status and limits](https://github.com/GekkGo/gekkzero#status-and-limits).
+- The simulated drives do not replace tests with real sensors. There is no independent ground truth for the recorded drives of the app.
 - Satellite observations cannot be passed in one by one, only as a `RawGnssSummary`. Choose the tier `RAW_GNSS` only if you have those: it makes the radius smaller.
 - Map matching and most settings of the filter are not available from Python.
 

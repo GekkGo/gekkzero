@@ -73,7 +73,13 @@ class SimulationResult(Exports):
     fault_end_s: float | None
     score: ScenarioScore
     solutions: Solutions
-    """One solution per second, beginning with the first fix. ``replay(result.events)`` gives them all."""
+    """One solution per second, beginning with the first fix.
+
+    ``replay(result.events)`` does not give the same numbers: a replay does not know how the device is
+    mounted, and it holds back the last 60 ms. To compute these solutions again from ``events``, use an
+    :class:`Engine` with the same tier, push one event at a time and call ``flush`` after each
+    :class:`ImuSample`, with ``mount=(1, 0, 0, 0)`` for every drive whose name does not start with
+    ``urban``."""
     horizontal_errors_m: tuple[float, ...] = field(repr=False)
     """Distance of each solution from the true position."""
     ground_truth: tuple[GroundTruthPoint, ...]

@@ -255,14 +255,28 @@ Once, before the first release:
 
 For each release:
 
-1. Release the engine first if it has changed. The package names an engine version, and the workflow refuses to publish while
-   the crates in it differ from the tag of that version.
+1. Release the engine first if the package needs changes of it. Then set `package.metadata.engine-release` in
+   `python/Cargo.toml` to the version and to the commit of its signed tag (`git rev-parse vENGINE^{commit}`). The
+   workflow refuses to publish without this. Changes of the engine since that release are not in the package.
 2. In a pull request set the version in `python/Cargo.toml`, run `cargo update --workspace` in `python/`, and put the date
    and the engine into `python/CHANGELOG.md`. `python/README.md` becomes the page on PyPI: its section on installation has
    to be right for the moment after the release. `python3 scripts/check_python_release.py --version VERSION` finds what is
    missing.
 3. Run **Publish Python package** on `main` with the full commit ID and the version, first without `publish`.
-4. Run it with `publish`. Approve `testpypi`, then try that package in an empty folder:
+   Merge nothing until both runs are done: the commit has to be the newest one of `main`.
+
+   The engine in the package is not taken from that commit. It is built from the engine's release, so `main` may
+   have moved on. [`prepare_python_release.py`](../scripts/prepare_python_release.py) puts the sources together:
+   `python/` from the commit on `main`, and every other file from the commit of the tag `vENGINE`. It compares each
+   file with Git. The workflow also checks the signature of the tag. To look at the same sources yourself:
+
+   ```bash
+   git fetch origin --tags
+   git -c gpg.ssh.allowedSignersFile=.github/release-signers verify-tag vENGINE
+   python3 scripts/prepare_python_release.py ../gekkzero-python-source
+   ```
+
+4. Run it again with `publish`. Approve `testpypi`, then try that package in an empty folder:
 
    ```bash
    python3 -m venv try && try/bin/python -m pip install --index-url https://test.pypi.org/simple/ gekkzero==VERSION
@@ -273,7 +287,10 @@ For each release:
    compares the SHA-256 of every file with TestPyPI, and uploads only if both have exactly the same files. Nothing is
    built between the two. A second run would build other files, so TestPyPI refuses them: after a rejected version,
    raise the version number.
-5. Sign and push the tag `python-vVERSION` on that commit, as for the [crates](#4-create-the-github-release). No workflow
+5. If a job stops half way through an upload, use **Re-run failed jobs** on the same run. It uploads the same files
+   again, and PyPI accepts a file that is already there with the same content. Do not start a new run, which would build
+   other files.
+6. Sign and push the tag `python-vVERSION` on that commit, as for the [crates](#4-create-the-github-release). No workflow
    reacts to it.
 
 If a version is broken, yank it on PyPI under Manage, Releases: `pip` then installs it only for those who ask for exactly

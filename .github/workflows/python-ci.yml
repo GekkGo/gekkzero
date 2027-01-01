@@ -59,6 +59,7 @@ jobs:
         with:
           workspaces: python
       - run: python ../scripts/check_python_release.py
+      - run: python -m unittest discover -s ../scripts -p "test_*python*.py"
       - run: python ../scripts/python_third_party.py --check
       - run: cargo fmt --check
       - run: cargo clippy --locked --release --all-targets -- -D warnings
@@ -119,3 +120,6 @@ jobs:
     needs: check
     if: github.event_name == 'push' || needs.check.outputs.package == 'true'
     uses: ./.github/workflows/python-build.yml
+    # Between a new engine version and its release there is nothing released to build from.
+    with:
+      allow-unreleased-engine: true
