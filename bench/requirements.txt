@@ -1,2 +1,2 @@
 # Needed only for the recorded-drive tools in bench/urbannav. Needs Python 3.12 or later.
-numpy==2.5.5
+numpy==2.6.0
