@@ -261,8 +261,17 @@ For each release:
    and the engine into `python/CHANGELOG.md`. `python/README.md` becomes the page on PyPI: its section on installation has
    to be right for the moment after the release. `python3 scripts/check_python_release.py --version VERSION` finds what is
    missing.
-3. Run **Publish Python package** on `main` with the full commit ID and the version, first without `publish`.
-4. Run it with `publish`. Approve `testpypi`, then try that package in an empty folder:
+3. Check that the engine still matches its tag. The workflow does the same, and fails if this prints anything:
+
+   ```bash
+   git fetch origin --tags
+   git diff --stat "v$(python3 scripts/check_python_release.py --engine-version)" COMMIT -- \
+     crates/gekkzero-{core,graph,anti-spoof,fusion,replay}/{src,Cargo.toml}
+   ```
+
+   Then run **Publish Python package** on `main` with the full commit ID and the version, first without `publish`.
+   Merge nothing until both runs are done: the commit has to be the newest one of `main`.
+4. Run it again with `publish`. Approve `testpypi`, then try that package in an empty folder:
 
    ```bash
    python3 -m venv try && try/bin/python -m pip install --index-url https://test.pypi.org/simple/ gekkzero==VERSION
@@ -273,7 +282,10 @@ For each release:
    compares the SHA-256 of every file with TestPyPI, and uploads only if both have exactly the same files. Nothing is
    built between the two. A second run would build other files, so TestPyPI refuses them: after a rejected version,
    raise the version number.
-5. Sign and push the tag `python-vVERSION` on that commit, as for the [crates](#4-create-the-github-release). No workflow
+5. If a job stops half way through an upload, use **Re-run failed jobs** on the same run. It uploads the same files
+   again, and PyPI accepts a file that is already there with the same content. Do not start a new run, which would build
+   other files.
+6. Sign and push the tag `python-vVERSION` on that commit, as for the [crates](#4-create-the-github-release). No workflow
    reacts to it.
 
 If a version is broken, yank it on PyPI under Manage, Releases: `pip` then installs it only for those who ask for exactly

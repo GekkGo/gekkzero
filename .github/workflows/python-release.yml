@@ -41,8 +41,8 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: python3 scripts/check_python_release.py --version "$VERSION"
       # The package names an engine version, so it has to contain what was released under that version.
+      # Also without publish, so that a dry run says what a real one would.
       - name: Compare the engine with its release
-        if: inputs.publish
         run: |
           set -euo pipefail
           tag="v$(python3 scripts/check_python_release.py --engine-version)"

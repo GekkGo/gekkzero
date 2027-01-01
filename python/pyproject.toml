@@ -11,7 +11,8 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0 OR MIT"
 license-files = ["LICENSE-APACHE", "LICENSE-MIT", "NOTICE", "THIRD-PARTY-LICENSES.txt"]
-authors = [{ name = "GekkGo Contributors" }]
+authors = [{ name = "Faseeh Padinjarathil" }, { name = "GekkGo Contributors" }]
+maintainers = [{ name = "Faseeh Padinjarathil", email = "dev@gekkgo.com" }]
 keywords = ["gnss", "gps", "inertial navigation", "dead reckoning", "sensor fusion", "kalman filter", "spoofing", "robotics"]
 classifiers = [
     "Development Status :: 3 - Alpha",
