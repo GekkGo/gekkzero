@@ -163,7 +163,7 @@ records = result.to_records()  # a list of dicts, no other package needed
 
 With NumPy, `result.to_numpy()` gives one array per field. With pandas, `result.to_dataframe()` gives a table. Both need the [optional extras](#install).
 
-For results that others can compute again, note `gekkzero.__version__`, `gekkzero.ENGINE_VERSION`, `gekkzero.ENGINE_COMMIT`, the tier and the seed. The version of the package and that of the engine are independent. `ENGINE_COMMIT` is the commit of the repository that a wheel was built from, which can be later than the tag of the engine version. It is None for a build from the source distribution.
+For results that others can compute again, note `gekkzero.__version__`, `gekkzero.ENGINE_VERSION`, `gekkzero.ENGINE_COMMIT`, the tier and the seed. The version of the package and that of the engine are independent. In a wheel from PyPI, `ENGINE_COMMIT` is the commit of the engine's release, from which the engine in it was compiled. It is None for a build from the source distribution.
 
 The [examples](https://github.com/GekkGo/gekkzero/tree/main/python/examples) show a simulated outage, a replay, live measurements, an export and a plot, and there is a notebook.
 

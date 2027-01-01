@@ -4,6 +4,11 @@ name: Build Python package
 
 on:
   workflow_call:
+    inputs:
+      allow-unreleased-engine:
+        description: Build the engine of this commit while python/ uses one that is not released
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,6 +16,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   PIP_DISABLE_PIP_VERSION_CHECK: 1
+  # The engine comes from its release, python/ from this commit (scripts/prepare_python_release.py).
+  PREPARE_OPTIONS: ${{ inputs.allow-unreleased-engine && '--allow-unreleased' || '' }}
 
 jobs:
   wheels:
@@ -41,24 +48,39 @@ jobs:
           python-version: "3.13"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: python -m pip install --require-hashes -r python/requirements/build.txt
+      - name: Prepare the sources
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          folder="$RUNNER_TEMP/source"
+          if [ "$RUNNER_OS" = Windows ]; then folder=$(cygpath -m "$folder"); fi
+          # shellcheck disable=SC2086 # no option or one
+          # Python on Windows ends lines with \r\n.
+          commit=$(python scripts/prepare_python_release.py "$folder" $PREPARE_OPTIONS | tr -d '\r')
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+          echo "engine-commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Build
         shell: bash
         env:
-          GEKKZERO_COMMIT: ${{ github.sha }}
+          GEKKZERO_COMMIT: ${{ steps.source.outputs.engine-commit }}
+          SOURCE: ${{ steps.source.outputs.folder }}
           TARGETS: ${{ matrix.targets }}
           OPTIONS: ${{ matrix.options }}
         run: |
           set -euo pipefail
           # Panics name source files. This keeps the folders of the runner out of the wheels.
-          cargo_home=${CARGO_HOME:-$HOME/.cargo} here=$PWD
+          cargo_home=${CARGO_HOME:-$HOME/.cargo} dist=$PWD/dist
+          cd "$SOURCE"
+          here=$PWD
           if [ "$RUNNER_OS" = Windows ]; then
-            cargo_home=$(cygpath -w "$cargo_home") here=$(cygpath -w "$here")
+            cargo_home=$(cygpath -w "$cargo_home") here=$(cygpath -w "$here") dist=$(cygpath -m "$dist")
           fi
           export RUSTFLAGS="--remap-path-prefix=$cargo_home=cargo --remap-path-prefix=$here=gekkzero"
           for target in $TARGETS; do
             rustup target add "$target"
             # shellcheck disable=SC2086 # several options
-            maturin build --release --locked -m python/Cargo.toml -o dist --target "$target" $OPTIONS
+            maturin build --release --locked -m python/Cargo.toml -o "$dist" --target "$target" $OPTIONS
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -79,7 +101,20 @@ jobs:
           python-version: "3.13"
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - run: python -m pip install --require-hashes -r python/requirements/build.txt
-      - run: maturin sdist -m python/Cargo.toml -o dist
+      - name: Prepare the sources
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          folder="$RUNNER_TEMP/source"
+          if [ "$RUNNER_OS" = Windows ]; then folder=$(cygpath -m "$folder"); fi
+          # shellcheck disable=SC2086 # no option or one
+          # Python on Windows ends lines with \r\n.
+          commit=$(python scripts/prepare_python_release.py "$folder" $PREPARE_OPTIONS | tr -d '\r')
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+          echo "engine-commit=$commit" >> "$GITHUB_OUTPUT"
+      - run: maturin sdist -m python/Cargo.toml -o "$GITHUB_WORKSPACE/dist"
+        working-directory: ${{ steps.source.outputs.folder }}
       - name: Install it away from the repository
         run: |
           set -euo pipefail
@@ -148,8 +183,20 @@ jobs:
         run: |
           python -m pip install --no-index --find-links dist gekkzero
           python -c "import gekkzero; print(gekkzero.__version__, gekkzero.ENGINE_COMMIT, gekkzero.simulate())"
-      # Compares the wheel with the Rust engine, which this builds from the same commit.
+      # Compares the wheel with the Rust engine, which this builds from the same sources.
+      - name: Prepare the sources
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          folder="$RUNNER_TEMP/source"
+          if [ "$RUNNER_OS" = Windows ]; then folder=$(cygpath -m "$folder"); fi
+          # shellcheck disable=SC2086 # no option or one
+          # Python on Windows ends lines with \r\n.
+          commit=$(python scripts/prepare_python_release.py "$folder" $PREPARE_OPTIONS | tr -d '\r')
+          echo "folder=$folder" >> "$GITHUB_OUTPUT"
+          echo "engine-commit=$commit" >> "$GITHUB_OUTPUT"
       - run: "python -m pip install --require-hashes --only-binary :all: -r requirements/test.txt"
-        working-directory: python
+        working-directory: ${{ steps.source.outputs.folder }}/python
       - run: python -m pytest
-        working-directory: python
+        working-directory: ${{ steps.source.outputs.folder }}/python

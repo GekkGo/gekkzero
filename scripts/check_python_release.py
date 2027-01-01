@@ -5,10 +5,14 @@ check_python_release.py                     license copies, versions and changel
 check_python_release.py --version VERSION   also that this version is final and described
 check_python_release.py --dist FOLDER       also the wheels and the source distribution in it
 check_python_release.py --engine-version    only print the version of the engine in the package
+
+With --dist, the engine sources in the source distribution are compared with the release of the engine.
 """
 
 import argparse
+import hashlib
 import re
+import subprocess
 import sys
 import tarfile
 import tomllib
@@ -46,6 +50,60 @@ def versions():
     return manifest["package"]["version"], engine
 
 
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
+def released_engine(engine):
+    """The commit of the release of this engine version, which python/Cargo.toml pins. None if it pins another."""
+    manifest = tomllib.loads((PACKAGE / "Cargo.toml").read_text("utf-8"))
+    pin = manifest["package"].get("metadata", {}).get("engine-release", {})
+    if pin.get("version") != engine:
+        return None
+    tag = f"refs/tags/v{engine}"
+    if subprocess.run(
+        ["git", "rev-parse", "--quiet", "--verify", tag], cwd=ROOT, capture_output=True
+    ).returncode:
+        git("fetch", "--quiet", "--depth", "1", "origin", f"{tag}:{tag}")
+    commit = git("rev-parse", f"{tag}^{{commit}}").decode().strip()
+    if commit != pin.get("commit"):
+        sys.exit(f"the tag v{engine} is at {commit}, but python/Cargo.toml pins {pin.get('commit')}")
+    return commit
+
+
+def blobs(commit, *paths):
+    """The files of a commit: path to Git blob."""
+    files = {}
+    for entry in git("ls-tree", "-r", "-z", "--full-tree", commit, "--", *paths).split(b"\0"):
+        if entry:
+            info, name = entry.split(b"\t", 1)
+            mode, _, blob = info.split()
+            if mode not in (b"100644", b"100755"):
+                sys.exit(f"{name.decode()} in {commit} is not a regular file")
+            files[name.decode()] = blob.decode()
+    return files
+
+
+def blob_id(data):
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def same_manifest(archived, released):
+    """maturin writes `readme` into the manifests of a source distribution. Nothing else may differ."""
+    parsed = [tomllib.loads(text.decode("utf-8")) for text in (archived, released)]
+    for manifest in parsed:
+        manifest["package"].pop("readme", None)
+    return parsed[0] == parsed[1]
+
+
+def check_engine_file(archived, blob, name):
+    if blob is None:
+        return False
+    if blob_id(archived) == blob:
+        return True
+    return name.endswith("/Cargo.toml") and same_manifest(archived, git("cat-file", "blob", blob))
+
+
 def check_sources(version, engine):
     for name in COPIES:
         if (PACKAGE / name).read_bytes() != (ROOT / name).read_bytes():
@@ -70,7 +128,7 @@ def changelog():
     return (PACKAGE / "CHANGELOG.md").read_text("utf-8")
 
 
-def check_distributions(folder, version):
+def check_distributions(folder, version, engine_commit=None):
     files = {path.name: path for path in folder.iterdir()}
     source = f"gekkzero-{version}.tar.gz"
     wheels = {f"gekkzero-{version}-cp311-abi3-{platform}.whl" for platform in WHEELS}
@@ -82,7 +140,7 @@ def check_distributions(folder, version):
         if path.stat().st_size > MAX_BYTES:
             yield f"{name} is larger than {MAX_BYTES} bytes"
         if name == source:
-            yield from check_source(path, version)
+            yield from check_source(path, version, engine_commit)
         elif name in wheels:
             yield from check_wheel(path, version)
 
@@ -121,8 +179,9 @@ def check_wheel(path, version):
                 yield f"{path.name}: {name} contains a path of the computer that built it"
 
 
-def check_source(path, version):
+def check_source(path, version, engine_commit=None):
     top = f"gekkzero-{version}"
+    released = blobs(engine_commit, "crates") if engine_commit else None
     with tarfile.open(path) as archive:
         names = set()
         for member in archive:
@@ -132,6 +191,10 @@ def check_source(path, version):
                 yield f"{path.name}: {name} is not a regular file"
             elif member.isfile() and name.suffix not in SOURCE_SUFFIXES and name.name not in SOURCE_NAMES:
                 yield f"{path.name}: {name} does not belong here"
+            elif member.isfile() and released is not None and name.parts[1] == "crates":
+                file = str(name.relative_to(top))
+                if not check_engine_file(archive.extractfile(member).read(), released.get(file), file):
+                    yield f"{path.name}: {name.relative_to(top)} is not the file of the engine release"
         needed = {"PKG-INFO", "pyproject.toml", "python/Cargo.toml", "python/Cargo.lock", *LICENSES}
         needed |= {f"crates/{crate}/Cargo.toml" for crate in CRATES}
         for name in sorted(needed - names):
@@ -156,7 +219,7 @@ def main():
     if options.version:
         problems += check_final(version, options.version)
     if options.dist:
-        problems += check_distributions(options.dist, version)
+        problems += check_distributions(options.dist, version, released_engine(engine))
     if problems:
         sys.exit("\n".join(problems))
     print(f"gekkzero {version} for Python, with the engine {engine}: no problems found")

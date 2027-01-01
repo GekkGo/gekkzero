@@ -255,22 +255,27 @@ Once, before the first release:
 
 For each release:
 
-1. Release the engine first if it has changed. The package names an engine version, and the workflow refuses to publish while
-   the crates in it differ from the tag of that version.
+1. Release the engine first if the package needs changes of it. Then set `package.metadata.engine-release` in
+   `python/Cargo.toml` to the version and to the commit of its signed tag (`git rev-parse vENGINE^{commit}`). The
+   workflow refuses to publish without this. Changes of the engine since that release are not in the package.
 2. In a pull request set the version in `python/Cargo.toml`, run `cargo update --workspace` in `python/`, and put the date
    and the engine into `python/CHANGELOG.md`. `python/README.md` becomes the page on PyPI: its section on installation has
    to be right for the moment after the release. `python3 scripts/check_python_release.py --version VERSION` finds what is
    missing.
-3. Check that the engine still matches its tag. The workflow does the same, and fails if this prints anything:
+3. Run **Publish Python package** on `main` with the full commit ID and the version, first without `publish`.
+   Merge nothing until both runs are done: the commit has to be the newest one of `main`.
+
+   The engine in the package is not taken from that commit. It is built from the engine's release, so `main` may
+   have moved on. [`prepare_python_release.py`](../scripts/prepare_python_release.py) puts the sources together:
+   `python/` from the commit on `main`, and every other file from the commit of the tag `vENGINE`. It compares each
+   file with Git. The workflow also checks the signature of the tag. To look at the same sources yourself:
 
    ```bash
    git fetch origin --tags
-   git diff --stat "v$(python3 scripts/check_python_release.py --engine-version)" COMMIT -- \
-     crates/gekkzero-{core,graph,anti-spoof,fusion,replay}/{src,Cargo.toml}
+   git -c gpg.ssh.allowedSignersFile=.github/release-signers verify-tag vENGINE
+   python3 scripts/prepare_python_release.py ../gekkzero-python-source
    ```
 
-   Then run **Publish Python package** on `main` with the full commit ID and the version, first without `publish`.
-   Merge nothing until both runs are done: the commit has to be the newest one of `main`.
 4. Run it again with `publish`. Approve `testpypi`, then try that package in an empty folder:
 
    ```bash

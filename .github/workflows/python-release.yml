@@ -40,15 +40,16 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: python3 scripts/check_python_release.py --version "$VERSION"
-      # The package names an engine version, so it has to contain what was released under that version.
-      # Also without publish, so that a dry run says what a real one would.
-      - name: Compare the engine with its release
+      # The package names an engine version, so it is built from what was released under that version: the
+      # commit that python/Cargo.toml pins, which has to be that of the signed tag. The build jobs prepare
+      # their sources in the same way. Also without publish, so that a dry run says what a real one would.
+      - name: Require the signed release of the engine
         run: |
           set -euo pipefail
           tag="v$(python3 scripts/check_python_release.py --engine-version)"
           git fetch --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
-          git diff --exit-code --stat "refs/tags/$tag" HEAD -- \
-            crates/gekkzero-{core,graph,anti-spoof,fusion,replay}/{src,Cargo.toml}
+          git -c gpg.ssh.allowedSignersFile=.github/release-signers verify-tag "$tag"
+          python3 scripts/prepare_python_release.py "$RUNNER_TEMP/source"
 
   build:
     needs: check
