@@ -86,6 +86,13 @@ impl EngineBase {
         self.push_event(from_python(event)?)
     }
 
+    /// Hand over one sample of the accelerometer and gyroscope.
+    ///
+    /// :param mono_ns: time of measurement, nanoseconds of the monotonic clock.
+    /// :param accel_mps2: acceleration in m/s² with gravity, three axes of the device.
+    /// :param gyro_rad_s: angular rate in rad/s, three axes of the device.
+    /// :param die_temp_c: temperature of the sensor in °C.
+    /// :returns: False if the engine refused the sample.
     #[pyo3(signature = (mono_ns, accel_mps2, gyro_rad_s, *, die_temp_c=None))]
     fn push_imu(
         &mut self,
@@ -97,6 +104,21 @@ impl EngineBase {
         self.push_event(Imu::new(mono_ns, accel_mps2, gyro_rad_s, die_temp_c).event())
     }
 
+    /// Hand over one position fix of the receiver.
+    ///
+    /// :param mono_ns: time of measurement, nanoseconds of the monotonic clock.
+    /// :param lat_deg: WGS84 latitude in degrees.
+    /// :param lon_deg: WGS84 longitude in degrees.
+    /// :param alt_ellipsoid_m: height above the WGS84 ellipsoid in metres.
+    /// :param h_acc_m: standard deviation of the horizontal position in metres, or None.
+    /// :param v_acc_m: standard deviation of the height in metres, or None.
+    /// :param vel_enu_mps: velocity east, north, up in m/s, or None.
+    /// :param speed_acc_mps: standard deviation of the speed in m/s, or None.
+    /// :param utc_ns: Unix time of the fix in nanoseconds, or None.
+    /// :param is_mock_or_simulated: the operating system marks the position as mocked.
+    /// :param is_accessory_gnss: the position comes from an accessory such as CarPlay.
+    /// :param ext_time_delta_s: GNSS time minus an authenticated reference, in seconds, or None.
+    /// :returns: False if the engine refused the fix.
     #[pyo3(signature = (mono_ns, lat_deg, lon_deg, alt_ellipsoid_m, *, h_acc_m, v_acc_m=None,
         vel_enu_mps=None, speed_acc_mps=None, utc_ns=None, is_mock_or_simulated=false,
         is_accessory_gnss=false, ext_time_delta_s=None))]
@@ -133,6 +155,13 @@ impl EngineBase {
         self.push_event(fix.event())
     }
 
+    /// Hand over one barometer sample.
+    ///
+    /// :param mono_ns: time of measurement, nanoseconds of the monotonic clock.
+    /// :param pressure_pa: station pressure in pascals.
+    /// :param ambient_temp_c: temperature of the air outside in °C, or None.
+    /// :param relative_humidity_pct: relative humidity of the air outside, or None.
+    /// :returns: False if the engine refused the sample.
     #[pyo3(signature = (mono_ns, pressure_pa, *, ambient_temp_c=None, relative_humidity_pct=None))]
     fn push_baro(
         &mut self,
@@ -146,10 +175,21 @@ impl EngineBase {
         )
     }
 
+    /// Hand over one magnetometer sample. The engine accepts it, but does not use it yet.
+    ///
+    /// :param mono_ns: time of measurement, nanoseconds of the monotonic clock.
+    /// :param field_ut: magnetic field in µT, three axes of the device.
+    /// :returns: False if the engine refused the sample.
     fn push_mag(&mut self, mono_ns: u64, field_ut: Vector) -> PyResult<bool> {
         self.push_event(Mag::new(mono_ns, field_ut).event())
     }
 
+    /// Hand over the speed of the vehicle, for example from its wheels.
+    ///
+    /// :param mono_ns: time of measurement, nanoseconds of the monotonic clock.
+    /// :param speed_mps: speed in m/s, negative in reverse.
+    /// :param std_mps: its standard deviation in m/s, or None.
+    /// :returns: False if the engine refused the sample.
     #[pyo3(signature = (mono_ns, speed_mps, *, std_mps))]
     fn push_speed(&mut self, mono_ns: u64, speed_mps: f64, std_mps: Option<f64>) -> PyResult<bool> {
         self.push_event(Speed::new(mono_ns, speed_mps, std_mps).event())

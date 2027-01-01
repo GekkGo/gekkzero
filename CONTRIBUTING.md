@@ -120,6 +120,8 @@ cargo fmt --check && cargo clippy --locked --release --all-targets -- -D warning
 python ../scripts/check_python_release.py
 ```
 
+To build wheels as a release does, install `requirements/build.txt` and run `maturin build --release --locked -m python/Cargo.toml` from the repository root. The examples in `python/examples/` run from any folder once the package is installed, and `python -m pytest` runs all of them. After a change of a docstring run `python docs/generate_api.py`.
+
 - Positions and trust states are computed in Rust only. Python code converts, reads files and explains.
 - A new field or method needs its type in `_native.pyi` and, if it is a result, a column in `tests/test_equivalence.py`.
 - After a change of an engine crate's dependencies run `cargo update --workspace` in `python/`. If its version changed, set it in `python/Cargo.toml` first. `python3 scripts/python_third_party.py` then updates the licenses that the wheels have to carry.

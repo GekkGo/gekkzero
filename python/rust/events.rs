@@ -103,14 +103,17 @@ impl Imu {
             die_temp_c: or_nan_f32(die_temp_c),
         })
     }
+    /// When it was measured, in nanoseconds of the monotonic clock.
     #[getter]
     fn mono_ns(&self) -> u64 {
         self.0.mono_ns
     }
+    /// Acceleration in m/s² in the axes of the device, with gravity.
     #[getter]
     fn accel_mps2(&self) -> (f64, f64, f64) {
         self.0.accel_mps2.into()
     }
+    /// Angular rate in rad/s in the axes of the device.
     #[getter]
     fn gyro_rad_s(&self) -> (f64, f64, f64) {
         self.0.gyro_rad_s.into()
@@ -179,6 +182,7 @@ impl Gnss {
             ext_time_delta_s: or_nan_f32(ext_time_delta_s),
         }))
     }
+    /// When it was measured, in nanoseconds of the monotonic clock.
     #[getter]
     fn mono_ns(&self) -> u64 {
         self.0.mono_ns
@@ -188,22 +192,27 @@ impl Gnss {
     fn utc_ns(&self) -> Option<u64> {
         (self.0.utc_ns != 0).then_some(self.0.utc_ns)
     }
+    /// WGS84 latitude in degrees.
     #[getter]
     fn lat_deg(&self) -> f64 {
         self.0.lat_deg
     }
+    /// WGS84 longitude in degrees.
     #[getter]
     fn lon_deg(&self) -> f64 {
         self.0.lon_deg
     }
+    /// Height above the WGS84 ellipsoid in metres.
     #[getter]
     fn alt_ellipsoid_m(&self) -> f64 {
         self.0.alt_ellipsoid_m
     }
+    /// Standard deviation of the horizontal position in metres, None if not reported.
     #[getter]
     fn h_acc_m(&self) -> Option<f32> {
         known(self.0.h_acc_m)
     }
+    /// Standard deviation of the height in metres, None if not reported.
     #[getter]
     fn v_acc_m(&self) -> Option<f32> {
         known(self.0.v_acc_m)
@@ -213,6 +222,7 @@ impl Gnss {
     fn vel_enu_mps(&self) -> Option<(f32, f32, f32)> {
         self.0.has_velocity.then(|| self.0.vel_enu_mps.into())
     }
+    /// Standard deviation of the speed in m/s, None if not reported.
     #[getter]
     fn speed_acc_mps(&self) -> Option<f32> {
         known(self.0.speed_acc_mps)
@@ -279,10 +289,12 @@ impl Baro {
             relative_humidity_pct: or_nan_f32(relative_humidity_pct),
         })
     }
+    /// When it was measured, in nanoseconds of the monotonic clock.
     #[getter]
     fn mono_ns(&self) -> u64 {
         self.0.mono_ns
     }
+    /// Station pressure in pascals.
     #[getter]
     fn pressure_pa(&self) -> f64 {
         self.0.pressure_pa
@@ -292,6 +304,7 @@ impl Baro {
     fn ambient_temp_c(&self) -> Option<f32> {
         known(self.0.ambient_temp_c)
     }
+    /// Relative humidity of the air outside in percent, None if unknown.
     #[getter]
     fn relative_humidity_pct(&self) -> Option<f32> {
         known(self.0.relative_humidity_pct)
@@ -320,10 +333,12 @@ impl Mag {
             field_ut: field_ut.f32(),
         })
     }
+    /// When it was measured, in nanoseconds of the monotonic clock.
     #[getter]
     fn mono_ns(&self) -> u64 {
         self.0.mono_ns
     }
+    /// Magnetic field in µT in the axes of the device.
     #[getter]
     fn field_ut(&self) -> (f32, f32, f32) {
         self.0.field_ut.into()
@@ -354,14 +369,17 @@ impl Speed {
             std_mps: or_nan(std_mps),
         })
     }
+    /// When it was measured, in nanoseconds of the monotonic clock.
     #[getter]
     fn mono_ns(&self) -> u64 {
         self.0.mono_ns
     }
+    /// Speed of the vehicle in m/s, negative in reverse.
     #[getter]
     fn speed_mps(&self) -> f64 {
         self.0.speed_mps
     }
+    /// Its standard deviation in m/s, None if unknown.
     #[getter]
     fn std_mps(&self) -> Option<f64> {
         (!self.0.std_mps.is_nan()).then_some(self.0.std_mps)
@@ -392,18 +410,22 @@ impl Anchor {
             radius_m: radius_m as f32,
         })
     }
+    /// When it was measured, in nanoseconds of the monotonic clock.
     #[getter]
     fn mono_ns(&self) -> u64 {
         self.0.mono_ns
     }
+    /// WGS84 latitude in degrees.
     #[getter]
     fn lat_deg(&self) -> f64 {
         self.0.lat_deg
     }
+    /// WGS84 longitude in degrees.
     #[getter]
     fn lon_deg(&self) -> f64 {
         self.0.lon_deg
     }
+    /// Radius in metres around the coarse position.
     #[getter]
     fn radius_m(&self) -> f32 {
         self.0.radius_m
@@ -492,34 +514,42 @@ impl RawGnss {
             sv_count,
         }))
     }
+    /// When it was measured, in nanoseconds of the monotonic clock.
     #[getter]
     fn mono_ns(&self) -> u64 {
         self.0.mono_ns
     }
+    /// Receiver clock time in nanoseconds.
     #[getter]
     fn time_nanos(&self) -> i64 {
         self.0.time_nanos
     }
+    /// Receiver clock bias in nanoseconds, as Android's FullBiasNanos.
     #[getter]
     fn full_bias_nanos(&self) -> i64 {
         self.0.full_bias_nanos
     }
+    /// Sub-nanosecond part of the clock bias.
     #[getter]
     fn bias_nanos(&self) -> f64 {
         self.0.bias_nanos
     }
+    /// Uncertainty of the clock bias in nanoseconds.
     #[getter]
     fn bias_unc_nanos(&self) -> f64 {
         self.0.bias_unc_nanos
     }
+    /// Clock drift in nanoseconds per second.
     #[getter]
     fn drift_ns_per_s(&self) -> f64 {
         self.0.drift_ns_per_s
     }
+    /// Counter of jumps of the receiver's hardware clock.
     #[getter]
     fn hw_clock_discontinuity_count(&self) -> u32 {
         self.0.hw_clock_discontinuity_count
     }
+    /// Which frequency band the summary describes.
     #[getter]
     fn band_id(&self) -> u8 {
         self.0.band_id
@@ -544,18 +574,22 @@ impl RawGnss {
     fn cross_sv_fading_corr(&self) -> Option<f32> {
         known(self.0.cross_sv_fading_corr)
     }
+    /// Test statistic of the host's RAIM, None if not computed.
     #[getter]
     fn raim_t_stat(&self) -> Option<f32> {
         known(self.0.raim_t_stat)
     }
+    /// Its degrees of freedom.
     #[getter]
     fn raim_dof(&self) -> u16 {
         self.0.raim_dof
     }
+    /// Squared distance of the host's solution separation test, None if not computed.
     #[getter]
     fn sol_sep_d2(&self) -> Option<f32> {
         known(self.0.sol_sep_d2)
     }
+    /// Its degrees of freedom.
     #[getter]
     fn sol_sep_dof(&self) -> u16 {
         self.0.sol_sep_dof
@@ -565,6 +599,7 @@ impl RawGnss {
     fn osnma_status(&self) -> u8 {
         self.0.osnma_status
     }
+    /// Number of satellites in the summary.
     #[getter]
     fn sv_count(&self) -> u16 {
         self.0.sv_count

@@ -3,6 +3,7 @@
 import json
 import re
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 
@@ -39,6 +40,11 @@ def test_example(path, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [str(path), *arguments])
     runpy.run_path(str(path), run_name="__main__")
     assert capsys.readouterr().out or (tmp_path / "plot.png").stat().st_size > 0
+
+
+@pytest.mark.skipif(sys.version_info[:2] != (3, 13), reason="signatures print differently elsewhere")
+def test_api_reference():
+    subprocess.run([sys.executable, ROOT / "docs/generate_api.py", "--check"], check=True)
 
 
 def test_notebook(monkeypatch, capsys):
