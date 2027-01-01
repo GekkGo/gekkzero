@@ -76,6 +76,8 @@ Other MCAP files, for example from ROS, have to be converted. Build the events y
 
 Keep events in the order in which they **arrived**, not sorted by time. The engine sorts late samples itself.
 
+`replay` does not know how the device is mounted in the car, so the engine has to find out. With `Engine(mount=...)` you can tell it. This also means that `replay(drive.events)` of a simulated drive does not repeat the numbers of `simulate`, which configures the mount for the highway, tunnel, spoofing and jammer drives. The difference is large after an outage.
+
 `replay` always starts with a new engine. It picks the tier `RAW_GNSS` if the recording has raw GNSS events and `PVT_ONLY` otherwise, like the command line tool. A file that cannot be read raises `TraceError`. An event with impossible values does not: the engine leaves it out and counts it in `refused`.
 
 `gekkzero.recordings` reads the exports of the GekkGo test app. It is provisional.
