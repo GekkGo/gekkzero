@@ -1,4 +1,5 @@
-"""Write the positions of a drive to a CSV file, and what is needed to compute them again beside it.
+"""Write the positions of a drive to a CSV file, what is needed to compute them again beside it, and the
+measurements they were computed from.
 
     python export_results.py [FOLDER]
 
@@ -6,6 +7,7 @@ Needs only gekkzero. With pandas, `result.to_dataframe()` gives the same table i
 """
 
 import csv
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -16,7 +18,12 @@ import gekkzero
 def main():
     folder = Path(sys.argv[1] if len(sys.argv) > 1 else ".")
     drive = gekkzero.simulate("city", seed=7)
-    result = gekkzero.replay(drive.events)
+    recording = folder / "recording.mcap"
+    gekkzero.write_mcap(recording, drive.events, name="simulated city drive")
+    result = gekkzero.replay(recording)
+    # The same file gives the same numbers, also in another process.
+    again = gekkzero.replay(recording)
+    assert [s.hpl_m for s in again.solutions] == [s.hpl_m for s in result.solutions]
 
     # One solution per second is enough here: every hundredth.
     solutions = result.solutions[::100]
@@ -29,6 +36,7 @@ def main():
         "data": "simulated",
         "scenario": drive.scenario,
         "seed": drive.seed,
+        "recording_sha256": hashlib.sha256(recording.read_bytes()).hexdigest(),
         "capability_tier": str(result.capability_tier),
         "gekkzero": gekkzero.__version__,
         "engine": gekkzero.ENGINE_VERSION,

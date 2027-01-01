@@ -165,7 +165,19 @@ With NumPy, `result.to_numpy()` gives one array per field. With pandas, `result.
 
 For results that others can compute again, note `gekkzero.__version__`, `gekkzero.ENGINE_VERSION`, `gekkzero.ENGINE_COMMIT`, the tier and the seed. The version of the package and that of the engine are independent. In a wheel from PyPI, `ENGINE_COMMIT` is the commit of the engine's release, from which the engine in it was compiled. It is None for a build from the source distribution.
 
-The [examples](https://github.com/GekkGo/gekkzero/tree/main/python/examples) show a simulated outage, a replay, live measurements, an export and a plot, and there is a notebook.
+## Research examples
+
+All of them run without downloads, on simulated drives with fixed seeds.
+
+| Question | Example |
+| --- | --- |
+| What happens without GNSS, and how does it recover? | [tunnel.ipynb](https://github.com/GekkGo/gekkzero/blob/main/python/examples/tunnel.ipynb), [simulated_outage.py](https://github.com/GekkGo/gekkzero/blob/main/python/examples/simulated_outage.py), [plot_uncertainty.py](https://github.com/GekkGo/gekkzero/blob/main/python/examples/plot_uncertainty.py) |
+| What did the engine make of a recording, and can others get the same numbers? | [replay_recording.py](https://github.com/GekkGo/gekkzero/blob/main/python/examples/replay_recording.py), [export_results.py](https://github.com/GekkGo/gekkzero/blob/main/python/examples/export_results.py) |
+| How often does the report agree with the truth, with and without anomalies? | [evaluate_integrity.py](https://github.com/GekkGo/gekkzero/blob/main/python/examples/evaluate_integrity.py) |
+| Does Python compute the same as the Rust program? | [reproduce_benchmark.py](https://github.com/GekkGo/gekkzero/blob/main/python/examples/reproduce_benchmark.py) |
+| How do I feed my own sensors? | [live_measurements.py](https://github.com/GekkGo/gekkzero/blob/main/python/examples/live_measurements.py) |
+
+Every function and class is described in the [API reference](https://github.com/GekkGo/gekkzero/blob/main/python/docs/api.md).
 
 ## Platforms
 
@@ -195,8 +207,6 @@ CPython 3.11 and later on Linux (x86-64, ARM64), macOS (Apple Silicon, Intel) an
 
 ## Links
 
-[Repository](https://github.com/GekkGo/gekkzero) · [Website](https://zero.gekkgo.com) · [Design](https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md) · [Rust documentation](https://docs.rs/gekkzero/) · [Changelog](https://github.com/GekkGo/gekkzero/blob/main/python/CHANGELOG.md) · [Report a problem](https://github.com/GekkGo/gekkzero/issues) · [Report a vulnerability](https://github.com/GekkGo/gekkzero/security/policy)
-
-To cite GekkZero, use [CITATION.cff](https://github.com/GekkGo/gekkzero/blob/main/CITATION.cff) or the DOI [10.5281/zenodo.25706159](https://doi.org/10.5281/zenodo.25706159).
+[Repository](https://github.com/GekkGo/gekkzero) · [API reference](https://github.com/GekkGo/gekkzero/blob/main/python/docs/api.md) · [Development](https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md#python-bindings) · [Website](https://zero.gekkgo.com) · [Design](https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md) · [Rust documentation](https://docs.rs/gekkzero/) · [Changelog](https://github.com/GekkGo/gekkzero/blob/main/python/CHANGELOG.md) · [Report a problem](https://github.com/GekkGo/gekkzero/issues) · [Report a vulnerability](https://github.com/GekkGo/gekkzero/security/policy)
 
 Licensed under [Apache-2.0](https://github.com/GekkGo/gekkzero/blob/main/LICENSE-APACHE) or [MIT](https://github.com/GekkGo/gekkzero/blob/main/LICENSE-MIT), at your option. The wheels contain code of other projects, listed with their licenses in [THIRD-PARTY-LICENSES.txt](https://github.com/GekkGo/gekkzero/blob/main/python/THIRD-PARTY-LICENSES.txt).
