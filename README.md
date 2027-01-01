@@ -31,6 +31,7 @@ It is written in `no_std` Rust with no heap allocation: inertial dead reckoning,
 [Quick start](#quick-start) · [Architecture](#architecture) · [Mathematics](#mathematics) · [Integrity](#gnss-integrity) · [Benchmarks](#benchmarks) · [Design RFC](docs/RFC-0001.md) · [Contributing](#contributing)
 
 [![CI](https://github.com/GekkGo/gekkzero/actions/workflows/ci.yml/badge.svg)](https://github.com/GekkGo/gekkzero/actions)
+[![CLI container workflow](https://github.com/GekkGo/gekkzero/actions/workflows/cli-container.yml/badge.svg)](#cli-container)
 [![Coverage](https://codecov.io/gh/GekkGo/gekkzero/branch/main/graph/badge.svg)](https://codecov.io/gh/GekkGo/gekkzero)
 [![Latest release](https://img.shields.io/github/v/release/GekkGo/gekkzero?color=111111)](https://github.com/GekkGo/gekkzero/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/gekkzero.svg)](https://crates.io/crates/gekkzero)
@@ -142,6 +143,22 @@ result = gekkzero.replay("drive.mcap")            # your own recording
 for change in gekkzero.integrity_changes(result.solutions):
     print(change.seconds, change.solution.integrity, change.solution.hpl_m)
 ```
+
+### CLI container
+
+The [container workflow](docs/RELEASING.md#cli-container) prepares the GekkZero CLI for GitHub Packages
+for Linux amd64 and arm64. Once version `0.3.1` is published and public, run the benchmark or replay a local MCAP trace:
+
+```bash
+docker run --rm --network none ghcr.io/gekkgo/gekkzero:0.3.1 bench --verify-determinism
+docker run --rm --network none \
+  --mount "type=bind,src=$PWD,dst=/data,readonly" \
+  ghcr.io/gekkgo/gekkzero:0.3.1 replay /data/tunnel.mcap
+```
+
+The image runs as UID and GID `65532`. The trace must be readable by that user. For `record-mcap`, use a
+writable mount and grant that user write access to it. The image includes the CLI, its runtime libraries and
+license notices. It has no shell or live GNSS device integration.
 
 ## Architecture
 
