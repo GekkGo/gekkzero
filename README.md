@@ -123,10 +123,10 @@ let sol = engine.step(now_mono_ns); // check sol.integrity, sol.hpl_m, sol.nav_m
 
 ### From Python
 
-[`python/`](python/README.md) holds Python bindings of the same engine, for analysis, teaching and experiments. They are not on PyPI yet. From a checkout, with Python 3.11 and Rust installed:
+[`python/`](python/README.md) holds Python bindings of the same engine, for analysis, teaching and experiments. With Python 3.11 or later:
 
 ```bash
-python3 -m venv .venv && .venv/bin/python -m pip install ./python
+python3 -m venv .venv && .venv/bin/python -m pip install gekkzero
 .venv/bin/python python/examples/simulated_outage.py
 ```
 

@@ -23,6 +23,7 @@ body:
         - gekkzero-ffi
         - gekkzero-wasm / demo
         - gekkzero-replay / gekkzero-cli
+        - Python package (python/)
     validations:
       required: true
   - type: dropdown
