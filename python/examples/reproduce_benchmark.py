@@ -56,7 +56,9 @@ def build_report(drives: list[dict[str, object]], problem: str | None) -> dict[s
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Compare the digests of simulated drives with the Rust engine.")
+    parser = argparse.ArgumentParser(
+        description="Compare the digests of simulated drives with the Rust engine."
+    )
     parser.add_argument("--report", type=Path, metavar="PATH", help="also write a JSON report to PATH")
     args = parser.parse_args(argv)
 
