@@ -50,6 +50,7 @@
       "sameAs": [
         "https://github.com/GekkGo/gekkzero",
         "https://crates.io/crates/gekkzero",
+        "https://pypi.org/project/gekkzero/",
         "https://docs.rs/gekkzero/",
         "https://doi.org/10.5281/zenodo.25706159"
       ]
@@ -448,7 +449,7 @@
   <div class="wrap build">
     <div class="head">
       <h2>One core. Put it where you need it.</h2>
-      <p class="lead">The kernel is <code>no_std</code> Rust with no heap. Call it from Rust, from C or C++ through a fixed ABI, or from a browser as WebAssembly. Python bindings are in the source tree and are not on PyPI yet. Swift, Kotlin and ROS 2 packages are not built yet.</p>
+      <p class="lead">The kernel is <code>no_std</code> Rust with no heap. Call it from Rust, from C or C++ through a fixed ABI, or from a browser as WebAssembly. With Python 3.11 or later, install <a href="https://pypi.org/project/gekkzero/">gekkzero from PyPI</a> to simulate a drive or replay a recording. See the <a href="https://github.com/GekkGo/gekkzero/tree/main/python">Python guide</a> for supported platforms and examples. Swift, Kotlin and ROS 2 packages are not built yet.</p>
       <ul class="crates">
         <li><code>gekkzero</code><span>Rust API</span></li>
         <li><code>gekkzero-anti-spoof</code><span>the checks</span></li>
@@ -463,6 +464,7 @@
       <div class="tabs" role="tablist" aria-label="Integration examples">
         <button type="button" role="tab" id="tab-start" aria-controls="code-start" aria-selected="true">Start here</button>
         <button type="button" role="tab" id="tab-rust" aria-controls="code-rust" aria-selected="false" tabindex="-1">Rust</button>
+        <button type="button" role="tab" id="tab-python" aria-controls="code-python" aria-selected="false" tabindex="-1">Python</button>
         <button type="button" role="tab" id="tab-c" aria-controls="code-c" aria-selected="false" tabindex="-1">C</button>
         <button type="button" role="tab" id="tab-replay" aria-controls="code-replay" aria-selected="false" tabindex="-1">Your own drive</button>
         <button type="button" class="copy" id="copyTab">Copy</button>
@@ -487,6 +489,8 @@ fn main() {
     let accepted = engine.push_event(SensorEvent::Imu(sample));
     println!("Sample accepted: {accepted}");
 }</code></pre>
+<pre role="tabpanel" id="code-python" aria-labelledby="tab-python" tabindex="0" hidden><code>python -m pip install gekkzero
+python -c 'import gekkzero as gz; drive = gz.simulate("tunnel", seed=42); print(drive.solutions[-1])'</code></pre>
 <pre role="tabpanel" id="code-c" aria-labelledby="tab-c" tabindex="0" hidden><code>#include "gekkzero.h"
 
 GekkZeroHandle *engine = gekkzero_engine_create(GEKKZERO_TIER_RAW_GNSS);
@@ -540,7 +544,7 @@ gekkzero replay drive.mcap</code></pre>
         <ul class="checks">
           <li>Tests on more phones and routes</li>
           <li>A tile compiler for whole cities from OpenStreetMap and Overture</li>
-          <li>Swift and Kotlin packages, a release on PyPI</li>
+          <li>Swift and Kotlin packages</li>
           <li>ROS 2 and MAVLink adapters</li>
         </ul>
       </article>
@@ -600,7 +604,7 @@ gekkzero replay drive.mcap</code></pre>
       <div class="mascot"><img src="brand/gekk-peek.svg" alt="Gekk, the GekkGo gecko" width="260" height="274" loading="lazy"><span aria-hidden="true">Zero</span></div>
     </div>
     <div class="foot-cols">
-      <div><p class="mini">Project</p><a href="https://github.com/GekkGo/gekkzero">Source code</a><a href="https://crates.io/crates/gekkzero">crates.io</a><a href="https://github.com/GekkGo/gekkzero/blob/main/CHANGELOG.md">Changelog</a><a href="https://doi.org/10.5281/zenodo.25831766">Cite v0.3.1</a><a href="https://github.com/GekkGo/gekkzero/issues">Issues</a></div>
+      <div><p class="mini">Project</p><a href="https://github.com/GekkGo/gekkzero">Source code</a><a href="https://crates.io/crates/gekkzero">crates.io</a><a href="https://pypi.org/project/gekkzero/">PyPI</a><a href="https://github.com/GekkGo/gekkzero/blob/main/CHANGELOG.md">Changelog</a><a href="https://doi.org/10.5281/zenodo.25831766">Cite v0.3.1</a><a href="https://github.com/GekkGo/gekkzero/issues">Issues</a></div>
       <div><p class="mini">Docs</p><a href="https://github.com/GekkGo/gekkzero/blob/main/README.md">README</a><a href="https://docs.rs/gekkzero/">Rust API</a><a href="https://github.com/GekkGo/gekkzero/blob/main/docs/RFC-0001.md">RFC-0001</a><a href="https://github.com/GekkGo/gekkzero/blob/main/crates/gekkzero-ffi/include/gekkzero.h">C header</a></div>
       <div><p class="mini">Community</p><a href="https://github.com/GekkGo/gekkzero/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/GekkGo/gekkzero/blob/main/GOVERNANCE.md">Governance</a><a href="https://github.com/GekkGo/gekkzero/blob/main/CODE_OF_CONDUCT.md">Code of conduct</a></div>
       <div><p class="mini">GekkGo</p><a href="https://gekkgo.com">gekkgo.com</a><a href="https://maps.gekkgo.com">GekkGo Maps</a><a href="https://github.com/GekkGo">GitHub</a></div>

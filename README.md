@@ -34,6 +34,7 @@ It is written in `no_std` Rust with no heap allocation: inertial dead reckoning,
 [![Coverage](https://codecov.io/gh/GekkGo/gekkzero/branch/main/graph/badge.svg)](https://codecov.io/gh/GekkGo/gekkzero)
 [![Latest release](https://img.shields.io/github/v/release/GekkGo/gekkzero?color=111111)](https://github.com/GekkGo/gekkzero/releases/latest)
 [![crates.io](https://img.shields.io/crates/v/gekkzero.svg)](https://crates.io/crates/gekkzero)
+[![PyPI](https://img.shields.io/pypi/v/gekkzero.svg)](https://pypi.org/project/gekkzero/)
 [![docs.rs](https://docs.rs/gekkzero/badge.svg)](https://docs.rs/gekkzero/)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25706159.svg)](https://doi.org/10.5281/zenodo.25706159)
 [![License: Apache-2.0 OR MIT](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-111111.svg)](#license-and-data-hygiene)
@@ -123,17 +124,18 @@ let sol = engine.step(now_mono_ns); // check sol.integrity, sol.hpl_m, sol.nav_m
 
 ### From Python
 
-[`python/`](python/README.md) holds Python bindings of the same engine, for analysis, teaching and experiments. With Python 3.11 or later:
+[`python/`](python/README.md) holds Python bindings of the same engine, for analysis, teaching and experiments. In a Python 3.11+ virtual environment, install [gekkzero from PyPI](https://pypi.org/project/gekkzero/) and simulate a tunnel outage without a recording:
 
 ```bash
-python3 -m venv .venv && .venv/bin/python -m pip install gekkzero
-.venv/bin/python python/examples/simulated_outage.py
+python -m pip install gekkzero
+python -c 'import gekkzero as gz; drive = gz.simulate("tunnel", seed=42); print(drive.solutions[-1])'
 ```
+
+To inspect integrity changes in your own recording, replace `drive.mcap` with its path.
 
 ```python
 import gekkzero
 
-drive = gekkzero.simulate("tunnel", seed=42)      # synthetic, with a known true position
 result = gekkzero.replay("drive.mcap")            # your own recording
 for change in gekkzero.integrity_changes(result.solutions):
     print(change.seconds, change.solution.integrity, change.solution.hpl_m)
