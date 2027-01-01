@@ -14,6 +14,12 @@ publish = false
 autoexamples = false
 autotests = false
 
+# The release of the engine that is published: the commit of its signed tag. The distributions are built from
+# that commit (scripts/prepare_python_release.py), whatever is in crates/ by then.
+[package.metadata.engine-release]
+version = "0.3.1"
+commit = "0f205e08f0513c52ad365358253f548e91458e3b"
+
 [lib]
 name = "_native"
 path = "rust/lib.rs"
