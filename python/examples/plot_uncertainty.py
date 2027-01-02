@@ -26,18 +26,41 @@ def main():
     figure, (path, error) = plt.subplots(1, 2, figsize=(11, 4.5), layout="constrained")
     figure.suptitle(f"Simulated drive, seed {drive.seed}, GekkZero engine {gekkzero.ENGINE_VERSION}")
 
+    # Line styles and sparse markers keep the curves apart without relying on colour.
+    # About 20 markers per curve: the error curves span the whole drive, the route segment only the blocked part.
+    sparse = max(1, len(seconds) // 20)
+    route_sparse = max(1, int(inside.sum()) // 20)
+
     truth = drive.ground_truth
     path.plot([p.lon_deg for p in truth], [p.lat_deg for p in truth], color="0.7", lw=5, label="true path")
-    path.plot(data["lon_deg"], data["lat_deg"], color="#267858", label="GekkZero")
-    path.plot(data["lon_deg"][inside], data["lat_deg"][inside], color="#c2410c", label="without GNSS")
+    path.plot(data["lon_deg"], data["lat_deg"], color="#267858", ls="-", label="GekkZero")
+    path.plot(
+        data["lon_deg"][inside],
+        data["lat_deg"][inside],
+        color="#c2410c",
+        ls="--",
+        marker="o",
+        ms=4,
+        markevery=route_sparse,
+        label="without GNSS",
+    )
     path.set(xlabel="longitude (degrees)", ylabel="latitude (degrees)")
     path.ticklabel_format(useOffset=False)
     path.tick_params(axis="x", rotation=30)
     path.legend()
 
     error.axvspan(start, end, color="0.92", label="no GNSS")
-    error.semilogy(seconds, data["hpl_m"], color="#267858", label="protection level (estimate)")
-    error.semilogy(seconds, drive.horizontal_errors_m, color="#c2410c", label="true error (simulation only)")
+    error.semilogy(seconds, data["hpl_m"], color="#267858", ls="-", label="protection level (estimate)")
+    error.semilogy(
+        seconds,
+        drive.horizontal_errors_m,
+        color="#c2410c",
+        ls="--",
+        marker="s",
+        ms=4,
+        markevery=sparse,
+        label="true error (simulation only)",
+    )
     error.set(xlabel="seconds", ylabel="metres")
     error.legend()
 
