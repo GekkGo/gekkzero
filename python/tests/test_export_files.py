@@ -7,8 +7,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-import gekkzero
 import pytest
+
+import gekkzero
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "export_results.py"
 
