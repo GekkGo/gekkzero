@@ -27,7 +27,8 @@ def main():
     figure.suptitle(f"Simulated drive, seed {drive.seed}, GekkZero engine {gekkzero.ENGINE_VERSION}")
 
     # Line styles and sparse markers keep the curves apart without relying on colour.
-    # About 20 markers per curve: the error curves span the whole drive, the route segment only the blocked part.
+    # About 20 markers per curve: the error curves span the whole drive,
+    # the route segment only the blocked part.
     sparse = max(1, len(seconds) // 20)
     route_sparse = max(1, int(inside.sum()) // 20)
 
