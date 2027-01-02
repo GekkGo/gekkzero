@@ -1,5 +1,6 @@
 """The code in the README and the examples has to run."""
 
+import csv
 import json
 import re
 import runpy
@@ -40,6 +41,29 @@ def test_example(path, tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [str(path), *arguments])
     runpy.run_path(str(path), run_name="__main__")
     assert capsys.readouterr().out or (tmp_path / "plot.png").stat().st_size > 0
+
+
+def test_integrity_csv_matches_console(tmp_path, monkeypatch, capsys):
+    script = str(ROOT / "examples/evaluate_integrity.py")
+    monkeypatch.setattr(sys, "argv", [script, str(tmp_path)])
+    runpy.run_path(script, run_name="__main__")
+    totals = {}
+    for line in capsys.readouterr().out.splitlines():
+        fields = line.split()
+        if len(fields) == 8 and fields[-1] == "m":
+            totals[fields[0]] = [int(value) for value in fields[2:6]]
+    with open(tmp_path / "integrity.csv", newline="", encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    assert len(totals) == 6 and len(rows) == 30
+    assert {row["provenance"] for row in rows} == {"synthetic"}
+    assert {row["engine_version"] for row in rows} == {gekkzero.ENGINE_VERSION}
+    for drive, printed in totals.items():
+        group = [row for row in rows if row["drive"] == drive]
+        keys = ("samples", "alarms", "outside_radius", "nominal_outside_radius")
+        assert [sum(int(row[key]) for row in group) for key in keys] == printed
+    # A second run must refuse to overwrite the file.
+    with pytest.raises(SystemExit, match="already exists"):
+        runpy.run_path(script, run_name="__main__")
 
 
 @pytest.mark.skipif(sys.version_info[:2] != (3, 13), reason="signatures print differently elsewhere")

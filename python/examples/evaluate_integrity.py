@@ -31,6 +31,8 @@ def evaluate(scenario, seed):
         "drive": scenario,
         "seed": seed,
         "anomaly": scenario in ANOMALIES,
+        "provenance": "synthetic",
+        "engine_version": gekkzero.ENGINE_VERSION,
         "samples": len(pairs),
         "alarms": sum(s.integrity in ALARMS for s, _ in pairs),
         "outside_radius": len(outside),
@@ -40,6 +42,12 @@ def evaluate(scenario, seed):
 
 
 def main():
+    destination = None
+    if len(sys.argv) > 1:
+        destination = Path(sys.argv[1]) / "integrity.csv"
+        if destination.exists():
+            sys.exit(f"{destination} already exists; remove it or pick another folder")
+
     rows = [evaluate(scenario, seed) for scenario in (*BENIGN, *ANOMALIES) for seed in SEEDS]
 
     print(f"engine {gekkzero.ENGINE_VERSION}, seeds {SEEDS.start} to {SEEDS.stop - 1}, synthetic data")
@@ -59,8 +67,9 @@ def main():
         )
     print("\noutside: samples whose true error exceeded hpl_m. NOMINAL: those of them reported as NOMINAL.")
 
-    if len(sys.argv) > 1:
-        with open(Path(sys.argv[1]) / "integrity.csv", "w", newline="", encoding="utf-8") as file:
+    if destination is not None:
+        # "x" refuses to overwrite a file that appeared during the run.
+        with open(destination, "x", newline="", encoding="utf-8") as file:
             writer = csv.DictWriter(file, fieldnames=rows[0])
             writer.writeheader()
             writer.writerows(rows)
