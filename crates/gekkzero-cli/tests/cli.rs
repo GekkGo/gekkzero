@@ -38,7 +38,10 @@ fn wrong_usage_exits_with_2_and_says_what_is_wrong() {
         (&["bench", "--bogus"], "unexpected argument '--bogus'"),
         (&["bench", "extra"], "unexpected argument 'extra'"),
         (&["bench", "--seed", "x"], "--seed 'x' is not a whole"),
-        (&["bench", "--tier", "gold"], "unknown tier 'gold'"),
+        (
+            &["bench", "--tier", "gold"],
+            "unknown tier 'gold', known are pvt-only, raw-gnss and multi-ant",
+        ),
         (&["record-mcap", "--out"], "--out needs a value"),
         (&["record-mcap", "--out", "--seed"], "--out needs a value"),
         (&["record-mcap", "--scenario", "x"], "known are\n  clean_"),

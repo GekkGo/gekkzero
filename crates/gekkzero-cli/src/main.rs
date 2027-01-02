@@ -158,7 +158,9 @@ impl<'a> Args<'a> {
             Some("pvt-only") => Ok(Some(CapabilityTier::PvtOnly)),
             Some("raw-gnss") => Ok(Some(CapabilityTier::RawGnss)),
             Some("multi-ant") => Ok(Some(CapabilityTier::MultiAntOrOsnma)),
-            Some(v) => Err(Error::Usage(format!("unknown tier '{v}'"))),
+            Some(v) => Err(Error::Usage(format!(
+                "unknown tier '{v}', known are pvt-only, raw-gnss and multi-ant"
+            ))),
         }
     }
 }
