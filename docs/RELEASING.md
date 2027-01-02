@@ -295,3 +295,52 @@ For each release:
 
 If a version is broken, yank it on PyPI under Manage, Releases: `pip` then installs it only for those who ask for exactly
 this version. Do not delete it. Publish a fixed version with a new number.
+
+## CLI container
+
+The [CLI container workflow](../.github/workflows/cli-container.yml) runs from reviewed `main`. It builds the
+Rust CLI from the source of the signed `v0.3.1` tag and checks that the tag points to the commit pinned in the
+workflow. The Dockerfile and verification scripts come from `main` so they can support a release that predates
+the container workflow. Python tags do not trigger it. The only publication tag is
+`ghcr.io/gekkgo/gekkzero:0.3.1`.
+
+1. Dispatch **CLI container** on `main` with **publish** off. Review the signed-tag check, both Linux smoke
+   tests, the scan logs and the resulting OCI index digest in the workflow summary. Download the
+   `gekkzero-cli-oci` artifact to inspect the image and SBOMs without publishing.
+2. Before the first publication, create the `ghcr` environment in **Settings → Environments**. Restrict
+   deployments to the `main` branch, add required reviewers, and disable administrator bypass. Enable
+   **Prevent self-review** when a second maintainer is available to approve. Set the environment variable
+   `GHCR_PUBLISH_ENABLED` to `true` **on that environment** after configuring the protections. GitHub can
+   create an unprotected environment when a workflow references it, so the workflow checks this variable.
+   Leave publishing disabled if the repository's GitHub plan does not support these protections.
+3. Confirm the organization permits publishing to GitHub Packages. For an existing package, confirm that
+   `GekkGo/gekkzero` has Actions write access to it. The job authenticates with its scoped `GITHUB_TOKEN`.
+4. Dispatch again on reviewed `main` with **publish** on. A required reviewer checks the build results in
+   this run before approving the `ghcr` deployment. The publish job copies the same tested archive and
+   checks the remote index digest. An existing version tag with a different digest stops the job. If
+   attestation fails after upload, rerun the failed job in the same run so it can use the same tested
+   archive. Restrict package write access to keep version tags stable.
+5. For a first release, check the package's visibility in GitHub Packages and set it public when approved.
+   The workflow cannot change visibility. Verify the package index and its build provenance against the
+   digest recorded in the build job:
+
+   ```bash
+   image=ghcr.io/gekkgo/gekkzero
+   workflow=GekkGo/gekkzero/.github/workflows/cli-container.yml
+   docker buildx imagetools inspect "$image:0.3.1"
+   gh attestation verify "oci://$image@sha256:INDEX_DIGEST" --repo GekkGo/gekkzero \
+     --signer-workflow "$workflow" --source-ref refs/heads/main
+   gh attestation verify "oci://$image@sha256:PLATFORM_DIGEST" --repo GekkGo/gekkzero \
+     --signer-workflow "$workflow" --source-ref refs/heads/main --predicate-type https://cyclonedx.org/bom
+   ```
+
+   Replace `INDEX_DIGEST` with the published index digest's hex value. Verify the SBOM once for each of the
+   platform digests shown by `imagetools inspect`. The index also carries a signed Rust workspace SBOM, which
+   includes lockfile dependencies used elsewhere in the workspace.
+
+The image runs as non-root on Linux amd64 and arm64. Smoke tests check the version, default help,
+determinism benchmark and replay of a synthetic MCAP trace. Trivy checks the image on each architecture and
+the signed release's Rust lockfile for fixable high and critical vulnerabilities. Its database changes over
+time, and detections depend on its package coverage and available advisories. Image attestations are created
+only in the publish job. A public GitHub Packages installation requires the package visibility to be public
+and a Linux-compatible container runtime.
